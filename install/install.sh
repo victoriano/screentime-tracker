@@ -1,0 +1,45 @@
+#!/bin/zsh
+# Build stt-agent, wrap it in ~/Applications/ScreenTimeTracker.app and start it at login.
+set -euo pipefail
+ROOT=${0:A:h:h}
+APP="$HOME/Applications/ScreenTimeTracker.app"
+[[ -f "$ROOT/local.env" ]] && source "$ROOT/local.env"
+LABEL="${STT_LABEL_PREFIX:-local.screentime}-tracker"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOGDIR="$HOME/Library/Logs/screentime-tracker"
+
+cd "$ROOT/agent" && swift build -c release
+mkdir -p "$APP/Contents/MacOS" "$LOGDIR"
+cp .build/release/stt-agent "$APP/Contents/MacOS/stt-agent"
+cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>$LABEL</string>
+  <key>CFBundleName</key><string>ScreenTimeTracker</string>
+  <key>CFBundleExecutable</key><string>stt-agent</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1.0</string>
+  <key>LSUIElement</key><true/>
+</dict></plist>
+EOF
+codesign --force --sign - --identifier "$LABEL" "$APP"
+
+cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/stt-agent</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardErrorPath</key><string>$LOGDIR/agent.log</string>
+  <key>StandardOutPath</key><string>$LOGDIR/agent.log</string>
+</dict></plist>
+EOF
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+echo "Installed. Grant Accessibility to ScreenTimeTracker in System Settings > Privacy & Security > Accessibility,"
+echo "then: launchctl kickstart -k gui/$(id -u)/$LABEL"
+echo "Chrome extension: chrome://extensions > Developer mode > Load unpacked > $ROOT/extension (in every profile)"

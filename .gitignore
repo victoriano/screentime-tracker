@@ -1,0 +1,7 @@
+data/
+.build/
+node_modules/
+.next/
+*.duckdb
+*.parquet
+local.env

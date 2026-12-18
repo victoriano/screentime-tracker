@@ -1,0 +1,255 @@
+// stt-agent: local screen-time tracker (RescueTime-like), data stays on this Mac.
+// Captures every second: frontmost app, bundle id, focused window title (Accessibility),
+// idle time, screen lock / sleep, and the active Chrome tab (via the companion extension).
+// Writes merged spans to SQLite at ~/Library/Application Support/screentime-tracker/tracker.db
+import AppKit
+import ApplicationServices
+import Foundation
+import Network
+import SQLite3
+
+let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+let IDLE_AFTER: Double = 180          // seconds without input => idle (unless audio playing in active tab)
+let MAX_SPAN: Double = 300            // split long spans every 5 min, like RescueTime's buckets
+let PORT: UInt16 = 47621
+
+// MARK: - Storage
+
+final class DB {
+    var db: OpaquePointer?
+    init(path: String) {
+        guard sqlite3_open(path, &db) == SQLITE_OK else { fatalError("cannot open \(path)") }
+        exec("PRAGMA journal_mode=WAL;")
+        exec("""
+        CREATE TABLE IF NOT EXISTS spans(
+          id INTEGER PRIMARY KEY, start_ts REAL NOT NULL, end_ts REAL NOT NULL, duration REAL NOT NULL,
+          device TEXT, app_name TEXT, bundle_id TEXT, window_title TEXT,
+          url TEXT, domain TEXT, tab_title TEXT, browser_profile TEXT, audible INTEGER,
+          is_idle INTEGER NOT NULL DEFAULT 0, displays INTEGER, source TEXT DEFAULT 'stt-agent');
+        CREATE INDEX IF NOT EXISTS spans_start ON spans(start_ts);
+        CREATE TABLE IF NOT EXISTS browser_events(
+          id INTEGER PRIMARY KEY, ts REAL NOT NULL, event TEXT, profile TEXT, profile_email TEXT,
+          browser TEXT, window_id INTEGER, tab_id INTEGER, url TEXT, title TEXT, audible INTEGER, focused INTEGER, raw TEXT);
+        CREATE INDEX IF NOT EXISTS be_ts ON browser_events(ts);
+        CREATE TABLE IF NOT EXISTS system_events(id INTEGER PRIMARY KEY, ts REAL NOT NULL, event TEXT, detail TEXT);
+        """)
+    }
+    func exec(_ sql: String) {
+        var err: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(db, sql, nil, nil, &err) != SQLITE_OK { log("sqlite: \(String(cString: err!))") }
+    }
+    func insert(_ sql: String, _ values: [Any?]) {
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { log("prepare failed \(sql)"); return }
+        for (i, v) in values.enumerated() {
+            let idx = Int32(i + 1)
+            switch v {
+            case let x as Double: sqlite3_bind_double(st, idx, x)
+            case let x as Int: sqlite3_bind_int64(st, idx, Int64(x))
+            case let x as Bool: sqlite3_bind_int64(st, idx, x ? 1 : 0)
+            case let x as String: sqlite3_bind_text(st, idx, x, -1, SQLITE_TRANSIENT)
+            default: sqlite3_bind_null(st, idx)
+            }
+        }
+        if sqlite3_step(st) != SQLITE_DONE { log("insert failed: \(String(cString: sqlite3_errmsg(db)))") }
+        sqlite3_finalize(st)
+    }
+}
+
+func log(_ s: String) {
+    FileHandle.standardError.write("[\(ISO8601DateFormatter().string(from: Date()))] \(s)\n".data(using: .utf8)!)
+}
+
+// MARK: - State
+
+struct BrowserTab: Equatable {
+    var url: String?, title: String?, profile: String?, audible: Bool, ts: Double
+}
+
+struct Activity: Equatable {
+    var app: String?, bundle: String?, title: String?
+    var url: String?, domain: String?, tabTitle: String?, profile: String?, audible: Bool
+    var idle: Bool
+}
+
+let support = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/screentime-tracker")
+try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+let store = DB(path: support.appendingPathComponent("tracker.db").path)
+let device = Host.current().localizedName ?? "Mac"
+
+var current: Activity?
+var currentStart: Double = 0
+var lastTick: Double = Date().timeIntervalSince1970
+var paused = false                      // screen locked / asleep
+var browserTabs: [String: BrowserTab] = [:]   // key: browser|profile -> last focused active tab
+let lock = NSLock()
+
+let browserBundles: [String: String] = [
+    "com.google.Chrome": "chrome", "com.google.Chrome.beta": "chrome", "com.google.Chrome.canary": "chrome",
+    "com.brave.Browser": "chrome", "company.thebrowser.Browser": "chrome", "com.microsoft.edgemac": "chrome",
+]
+
+func domainOf(_ url: String?) -> String? {
+    guard let u = url, let host = URL(string: u)?.host else { return nil }
+    return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+}
+
+func idleSeconds() -> Double {
+    let anyEvent = CGEventType(rawValue: ~0)!
+    return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyEvent)
+}
+
+func focusedWindowTitle(pid: pid_t) -> String? {
+    let app = AXUIElementCreateApplication(pid)
+    var win: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win
+    else { return nil }
+    var title: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success
+    else { return nil }
+    let t = title as? String
+    return (t?.isEmpty ?? true) ? nil : t
+}
+
+func sample(now: Double) -> Activity? {
+    guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+    let bundle = front.bundleIdentifier
+    var a = Activity(app: front.localizedName, bundle: bundle, title: focusedWindowTitle(pid: front.processIdentifier),
+                     url: nil, domain: nil, tabTitle: nil, profile: nil, audible: false, idle: false)
+    if let b = bundle, browserBundles[b] != nil {
+        lock.lock()
+        // most recently focused tab reported by the extension (any profile)
+        if let tab = browserTabs.values.max(by: { $0.ts < $1.ts }), now - tab.ts < 6 * 3600 {
+            a.url = tab.url; a.domain = domainOf(tab.url); a.tabTitle = tab.title
+            a.profile = tab.profile; a.audible = tab.audible
+        }
+        lock.unlock()
+    }
+    a.idle = idleSeconds() > IDLE_AFTER && !a.audible
+    return a
+}
+
+func flush(until end: Double) {
+    guard let c = current, end - currentStart >= 1 else { return }
+    store.insert("""
+      INSERT INTO spans(start_ts,end_ts,duration,device,app_name,bundle_id,window_title,url,domain,tab_title,
+                        browser_profile,audible,is_idle,displays) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      """, [currentStart, end, end - currentStart, device, c.app, c.bundle, c.title, c.url, c.domain, c.tabTitle,
+            c.profile, c.audible, c.idle, NSScreen.screens.count])
+}
+
+func tick() {
+    let now = Date().timeIntervalSince1970
+    // a gap > 30 s means the machine slept or the process was suspended: close the span at the last tick
+    if now - lastTick > 30, current != nil { flush(until: lastTick); current = nil }
+    lastTick = now
+    if paused { return }
+    let a = sample(now: now)
+    if a != current || now - currentStart >= MAX_SPAN {
+        flush(until: now)
+        current = a; currentStart = now
+    }
+}
+
+func systemEvent(_ name: String, pause: Bool?) {
+    let now = Date().timeIntervalSince1970
+    store.insert("INSERT INTO system_events(ts,event) VALUES(?,?)", [now, name])
+    if let p = pause {
+        if p { flush(until: now); current = nil }
+        paused = p
+        if !p { currentStart = now }
+    }
+}
+
+// MARK: - Local HTTP endpoint for the Chrome extension (127.0.0.1 only)
+
+func handleBrowserEvent(_ body: Data) {
+    guard let j = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return }
+    let ts = (j["ts"] as? Double).map { $0 / 1000 } ?? Date().timeIntervalSince1970
+    let profile = j["profile"] as? String ?? "default"
+    let browser = j["browser"] as? String ?? "chrome"
+    let focused = j["focused"] as? Bool ?? true
+    let url = j["url"] as? String, title = j["title"] as? String
+    let audible = j["audible"] as? Bool ?? false
+    DispatchQueue.main.async {
+        store.insert("""
+          INSERT INTO browser_events(ts,event,profile,profile_email,browser,window_id,tab_id,url,title,audible,focused,raw)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+          """, [ts, j["event"] as? String, profile, j["email"] as? String, browser, j["windowId"] as? Int,
+                j["tabId"] as? Int, url, title, audible, focused, String(data: body, encoding: .utf8)])
+        lock.lock()
+        let key = "\(browser)|\(profile)"
+        if focused && url != nil {
+            browserTabs[key] = BrowserTab(url: url, title: title, profile: profile, audible: audible, ts: ts)
+        } else if !focused, var t = browserTabs[key] {
+            t.ts = 0; browserTabs[key] = t   // window lost focus: another profile/app is active now
+        }
+        lock.unlock()
+        tick()
+    }
+}
+
+func startServer() {
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: PORT)!)
+    guard let listener = try? NWListener(using: params) else { log("cannot listen on \(PORT)"); return }
+    listener.newConnectionHandler = { conn in
+        conn.start(queue: .global())
+        var buffer = Data()
+        func receive() {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, done, err in
+                if let d = data { buffer.append(d) }
+                if let r = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                    let head = String(data: buffer[..<r.lowerBound], encoding: .utf8) ?? ""
+                    let len = head.split(separator: "\r\n").first { $0.lowercased().hasPrefix("content-length:") }
+                        .flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
+                    let body = buffer[r.upperBound...]
+                    if body.count >= len || head.hasPrefix("OPTIONS") || head.hasPrefix("GET") {
+                        if head.hasPrefix("POST") { handleBrowserEvent(Data(body.prefix(len))) }
+                        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n" +
+                            "Access-Control-Allow-Headers: content-type\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\n" +
+                            "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                        conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in conn.cancel() })
+                        return
+                    }
+                }
+                if done || err != nil { conn.cancel(); return }
+                receive()
+            }
+        }
+        receive()
+    }
+    listener.start(queue: .global())
+}
+
+// MARK: - Main
+
+let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+log("stt-agent started on \(device); accessibility=\(trusted); db=\(support.path)/tracker.db")
+store.insert("INSERT INTO system_events(ts,event,detail) VALUES(?,?,?)",
+             [Date().timeIntervalSince1970, "agent_start", "accessibility=\(trusted)"])
+
+let nc = NSWorkspace.shared.notificationCenter
+nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in systemEvent("sleep", pause: true) }
+nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in systemEvent("wake", pause: false) }
+nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { _ in systemEvent("screen_sleep", pause: true) }
+nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in systemEvent("screen_wake", pause: false) }
+let dnc = DistributedNotificationCenter.default()
+dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in systemEvent("lock", pause: true) }
+dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in systemEvent("unlock", pause: false) }
+nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in tick() }
+
+var signalSources: [DispatchSourceSignal] = []
+for sig in [SIGTERM, SIGINT] {
+    signal(sig, SIG_IGN)
+    let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    src.setEventHandler { flush(until: Date().timeIntervalSince1970); systemEvent("agent_stop", pause: nil); exit(0) }
+    src.resume()
+    signalSources.append(src)
+}
+
+startServer()
+Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in tick() }
+NSApplication.shared.setActivationPolicy(.prohibited)
+NSApplication.shared.run()

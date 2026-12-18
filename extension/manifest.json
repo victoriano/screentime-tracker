@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Screentime Tracker (local)",
+  "version": "1.0.0",
+  "description": "Sends the active tab (URL, title, profile, audio) to the local screentime tracker on 127.0.0.1. No data leaves this Mac.",
+  "permissions": ["tabs", "storage", "alarms", "identity", "identity.email"],
+  "host_permissions": ["http://127.0.0.1:47621/*"],
+  "background": { "service_worker": "background.js" },
+  "incognito": "not_allowed"
+}
