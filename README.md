@@ -92,6 +92,15 @@ It exits 1 when something is broken and prints the fix under each problem. The d
 and the menu bar icon also warn when an open Chrome profile has sent no signal for 10 minutes
 (`STT_EXTENSION_SILENT_MIN`). Profiles signed in with the same Google account share one signal.
 
+## Menu bar
+
+The menu bar icon shows today's active time next to it (or «Pausa»). Its menu shows whether it is
+recording, today's total and when the last span was saved, links to the local dashboard and to
+screentime.victoriano.me, and lets you pause for 15 min, 1 hour, until tomorrow, or stop until you
+resume. The pause lives in `~/Library/Application Support/screentime-tracker/paused-until` (an epoch
+second, or `0` for "until resumed"); while it exists stt-agent records nothing, including the
+Chrome extension's events, and logs `user_pause` / `user_resume` in `system_events`.
+
 ## Devices
 
 Each span carries the Mac's display name and a stable `device_id` (a hash of the hardware UUID,

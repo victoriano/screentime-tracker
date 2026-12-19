@@ -53,6 +53,12 @@ if [[ -f "$DB" ]]; then
   ax=$(q "SELECT detail FROM system_events WHERE event = 'agent_start' ORDER BY ts DESC LIMIT 1")
   if [[ "$ax" == *accessibility=true* ]]; then ok "Accessibility granted (window titles)"
   else warn "Accessibility off at the last start: no window titles"; hint "System Settings › Privacy & Security › Accessibility › ScreenTimeTracker on, then: launchctl kickstart -k gui/$(id -u)/$label"; fi
+  if [[ -f "$SUPPORT/paused-until" ]]; then
+    pu=$(<"$SUPPORT/paused-until")
+    if [[ "$pu" == 0 ]]; then warn "recording stopped from the menu bar (until resumed)"
+    else warn "recording paused from the menu bar until $(date -r "$pu" '+%a %H:%M')"; fi
+    hint "menu bar › Reanudar grabación, or: rm \"$SUPPORT/paused-until\""
+  fi
   last=$(q "SELECT CAST(max(end_ts) AS INTEGER) FROM spans")
   if [[ -n "$last" ]] && (( NOW - last < 600 )); then ok "last span $(ago $(( NOW - last ))) ago"
   elif [[ -n "$last" ]]; then warn "last span $(ago $(( NOW - last ))) ago (fine if the Mac was locked or asleep)"

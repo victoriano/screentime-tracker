@@ -251,12 +251,32 @@ func flush(until end: Double) {
             c.profile, c.audible, c.idle, NSScreen.screens.count])
 }
 
+// MARK: - User pause (menu bar): file "paused-until" holds an epoch second, or "0" to pause until resumed.
+// While paused nothing is recorded: no spans, no context snapshots, no browser events.
+
+let pauseFile = support.appendingPathComponent("paused-until")
+var userPaused = false
+
+func userPauseActive(now: Double) -> Bool {
+    guard let txt = try? String(contentsOf: pauseFile, encoding: .utf8) else { return false }
+    let until = Double(txt.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    if until > 0 && now >= until { try? FileManager.default.removeItem(at: pauseFile); return false }
+    return true
+}
+
 func tick() {
     let now = Date().timeIntervalSince1970
     // a gap > 30 s means the machine slept or the process was suspended: close the span at the last tick
     if now - lastTick > 30, current != nil { flush(until: lastTick); current = nil }
     lastTick = now
-    if paused { return }
+    let up = userPauseActive(now: now)
+    if up != userPaused {
+        if up { flush(until: now); current = nil } else { currentStart = now }
+        userPaused = up
+        store.insert("INSERT INTO system_events(ts,event) VALUES(?,?)", [now, up ? "user_pause" : "user_resume"])
+        log(up ? "paused by user" : "resumed")
+    }
+    if paused || userPaused { return }
     let a = sample(now: now)
     if a != current || now - currentStart >= MAX_SPAN {
         flush(until: now)
@@ -285,6 +305,7 @@ func handleBrowserEvent(_ body: Data) {
     let url = j["url"] as? String, title = j["title"] as? String
     let audible = j["audible"] as? Bool ?? false
     DispatchQueue.main.async {
+        if userPaused || userPauseActive(now: Date().timeIntervalSince1970) { return }
         store.insert("""
           INSERT INTO browser_events(ts,event,profile,profile_email,browser,window_id,tab_id,url,title,audible,focused,raw)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
