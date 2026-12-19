@@ -6,7 +6,9 @@
 // Writes merged spans to SQLite at ~/Library/Application Support/screentime-tracker/tracker.db
 import AppKit
 import ApplicationServices
+import CryptoKit
 import Foundation
+import IOKit
 import Network
 import SQLite3
 
@@ -39,6 +41,14 @@ final class DB {
           chars INTEGER, text TEXT);
         CREATE INDEX IF NOT EXISTS cs_ts ON context_snapshots(ts);
         """)
+        if !columns("spans").contains("device_id") { exec("ALTER TABLE spans ADD COLUMN device_id TEXT;") }
+    }
+    func columns(_ table: String) -> Set<String> {
+        var st: OpaquePointer?, out = Set<String>()
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &st, nil) == SQLITE_OK else { return out }
+        while sqlite3_step(st) == SQLITE_ROW { if let c = sqlite3_column_text(st, 1) { out.insert(String(cString: c)) } }
+        sqlite3_finalize(st)
+        return out
     }
     func exec(_ sql: String) {
         var err: UnsafeMutablePointer<CChar>?
@@ -82,7 +92,32 @@ let support = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/screentime-tracker")
 try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
 let store = DB(path: support.appendingPathComponent("tracker.db").path)
-let device = Host.current().localizedName ?? "Mac"
+
+// Stable device id: a short hash of the hardware UUID (the UUID itself never leaves this file), so a renamed
+// or migrated Mac keeps one id. `device` is the display name: an alias from devices.tsv, else the computer name.
+func hardwareUUID() -> String? {
+    let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+    defer { IOObjectRelease(svc) }
+    return IORegistryEntryCreateCFProperty(svc, "IOPlatformUUID" as CFString, kCFAllocatorDefault, 0)?
+        .takeRetainedValue() as? String
+}
+let deviceId: String = {
+    guard let u = hardwareUUID() else { return "unknown" }
+    return SHA256.hash(data: Data(("screentime-tracker:" + u).utf8)).map { String(format: "%02x", $0) }.joined().prefix(12).lowercased()
+}()
+// devices.tsv: one "<device id or old device name><TAB><display name>" per line (# for comments).
+// scripts/build_db.py applies the same file to older rows, so a Mac's past names merge into one.
+func deviceAliases() -> [String: String] {
+    guard let txt = try? String(contentsOf: support.appendingPathComponent("devices.tsv"), encoding: .utf8) else { return [:] }
+    var out: [String: String] = [:]
+    for line in txt.split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
+        let parts = line.split(separator: "\t", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty { out[parts[0]] = parts[1] }
+    }
+    return out
+}
+let computerName = Host.current().localizedName ?? "Mac"
+let device: String = { let a = deviceAliases(); return a[deviceId] ?? a[computerName] ?? computerName }()
 
 var current: Activity?
 var currentStart: Double = 0
@@ -210,9 +245,9 @@ func sample(now: Double) -> Activity? {
 func flush(until end: Double) {
     guard let c = current, end - currentStart >= 1 else { return }
     store.insert("""
-      INSERT INTO spans(start_ts,end_ts,duration,device,app_name,bundle_id,window_title,url,domain,tab_title,
-                        browser_profile,audible,is_idle,displays) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      """, [currentStart, end, end - currentStart, device, c.app, c.bundle, c.title, c.url, c.domain, c.tabTitle,
+      INSERT INTO spans(start_ts,end_ts,duration,device,device_id,app_name,bundle_id,window_title,url,domain,tab_title,
+                        browser_profile,audible,is_idle,displays) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      """, [currentStart, end, end - currentStart, device, deviceId, c.app, c.bundle, c.title, c.url, c.domain, c.tabTitle,
             c.profile, c.audible, c.idle, NSScreen.screens.count])
 }
 
@@ -303,9 +338,9 @@ func startServer() {
 // MARK: - Main
 
 let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-log("stt-agent started on \(device); accessibility=\(trusted); db=\(support.path)/tracker.db")
+log("stt-agent started on \(device) (id \(deviceId)); accessibility=\(trusted); db=\(support.path)/tracker.db")
 store.insert("INSERT INTO system_events(ts,event,detail) VALUES(?,?,?)",
-             [Date().timeIntervalSince1970, "agent_start", "accessibility=\(trusted)"])
+             [Date().timeIntervalSince1970, "agent_start", "accessibility=\(trusted) device=\(device) device_id=\(deviceId)"])
 
 let nc = NSWorkspace.shared.notificationCenter
 nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in systemEvent("sleep", pause: true) }

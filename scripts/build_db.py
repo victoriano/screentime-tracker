@@ -22,6 +22,7 @@ from pathlib import Path
 import duckdb
 
 import iphone_import
+from devices import read_aliases
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -107,8 +108,18 @@ else:
 # 4) Local tracker spans -> 5-minute buckets (split spans that cross bucket edges).
 if TRACKER.exists():
     con.execute(f"ATTACH '{TRACKER}' AS trk (TYPE sqlite, READ_ONLY)")
+    # One display name per device: aliases (devices.tsv, by device id or old name) merge a Mac's past names.
+    con.execute("CREATE TABLE device_alias(k VARCHAR PRIMARY KEY, name VARCHAR)")
+    con.executemany("INSERT INTO device_alias VALUES (?, ?)", list(read_aliases().items()))
+    has_id = bool(con.execute("SELECT count(*) FROM duckdb_columns() WHERE database_name='trk' AND table_name='spans' AND column_name='device_id'").fetchone()[0])
+    sid = "s.device_id" if has_id else "NULL::VARCHAR"
+    con.execute(f"""
+    CREATE TABLE local_spans AS
+    SELECT s.* EXCLUDE (device{', device_id' if has_id else ''}),
+           coalesce(ai.name, an.name, s.device) AS device, {sid} AS device_id, s.device AS device_raw
+    FROM trk.spans s LEFT JOIN device_alias ai ON ai.k = {sid} LEFT JOIN device_alias an ON an.k = s.device
+    """)
     con.execute("""
-    CREATE TABLE local_spans AS SELECT * FROM trk.spans;
     CREATE TABLE local_browser_events AS SELECT * FROM trk.browser_events;
     CREATE TABLE local_system_events AS SELECT * FROM trk.system_events;
     DETACH trk;
