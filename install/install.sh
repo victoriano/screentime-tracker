@@ -11,8 +11,9 @@ LOGDIR="$HOME/Library/Logs/screentime-tracker"
 source "$ROOT/install/launchers.sh"
 
 cd "$ROOT/agent" && swift build -c release
-mkdir -p "$APP/Contents/MacOS" "$LOGDIR"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$LOGDIR"
 cp .build/release/stt-agent "$APP/Contents/MacOS/stt-agent"
+cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"   # made by scripts/make_icons.py
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -22,6 +23,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleExecutable</key><string>stt-agent</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1.0</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSUIElement</key><true/>
 </dict></plist>
 EOF

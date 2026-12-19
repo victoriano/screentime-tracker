@@ -16,6 +16,7 @@ cd "$ROOT/dashboard" && pnpm install --frozen-lockfile && pnpm build
 
 source "$ROOT/install/launchers.sh"
 build_launcher Menu swiftc -O "$ROOT/install/Menu.swift"
+cp "$ROOT/assets/menubar.png" "$BIN/menubar.png"   # menu bar icon, read next to the Menu binary
 build_dashboard_launcher Dashboard -DDASHBOARD
 build_dashboard_launcher Rebuild
 

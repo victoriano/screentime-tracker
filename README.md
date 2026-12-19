@@ -1,5 +1,7 @@
 # screentime-tracker
 
+<img src="assets/icon.png" alt="ScreenTimeTracker icon" width="96" align="right">
+
 A local, private replacement for RescueTime on macOS.
 
 - **Export** your full RescueTime history (every 5-minute event since you joined) before you cancel.
@@ -40,6 +42,7 @@ Local data uses your RescueTime categories and productivity scores, so old and n
 | `scripts/sync_r2.py` | Optional: uploads `data/parquet/` and the raw RescueTime files to a private Cloudflare R2 bucket. |
 | `scripts/entries.py` | Optional: AI time entries. Cuts a day into tasks and asks an LLM (any OpenAI-compatible API, e.g. OpenRouter) for a title, a short description and a label from `config/labels.json` (edit names, colors and descriptions there). Writes `data/entries/YYYY-MM-DD.json`. Incremental: the hourly job only sends new activity. |
 | `dashboard/` | Next.js + DaisyUI + Recharts dashboard at http://localhost:3917: daily hours by productivity, categories, hour×weekday heatmap, top apps/sites, year over year, productivity pulse, search in titles. `/day`: one day as a timeline with three columns (apps and sites, categories, AI entries), zoom 5 to 60 minutes. Today comes live from `tracker.db`; older days from the RescueTime history. |
+| `assets/` | The project icon (`icon.png`). `uv run scripts/make_icons.py` turns it into the Mac app icon, the menu bar image, the extension icons and the dashboard favicon and logo. |
 
 ## Requirements
 
@@ -70,9 +73,14 @@ install/install-dashboard.sh
 uv run scripts/entries.py --from 2026-12-01 --to 2026-12-17
 ```
 
-Without the Accessibility permission the agent still logs apps, but not window titles. The app is
-signed with a designated requirement that names only its bundle id, so later reinstalls keep the
-permission. A Mac where an older build had it needs the switch turned off and on once more.
+Without Accessibility the agent still logs apps, but cannot read window titles.
+For updates, run `install/install.sh` with the same `STT_LABEL_PREFIX`. The installer stages
+the app, checks its signing requirement against the installed copy, then checks the new
+process's Accessibility status. If the previous start had access and the update loses it,
+the installer restores the previous version. The local ad-hoc requirement uses only the
+bundle identifier and does not authenticate a publisher. Only install trusted builds.
+If macOS resets consent, remove the stale ScreenTimeTracker entry in Accessibility,
+restart the agent and grant the newly registered entry access.
 
 ## Check the setup
 

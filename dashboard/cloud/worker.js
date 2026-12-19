@@ -53,17 +53,18 @@ async function sessionCookie(env, email) {
   return `${COOKIE}=${v}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`;
 }
 
+const PUBLIC_ICONS = new Set(["/favicon.ico", "/icon.png", "/apple-icon.png", "/logo.png"]);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function page(body, status = 200) {
   return new Response(
     `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>Screentime</title>
-<meta name="theme-color" content="#111418">
+<meta name="theme-color" content="#111418"><link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/icon.png" type="image/png"><link rel="apple-touch-icon" href="/apple-icon.png">
 <style>body{font-family:ui-sans-serif,system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;color:#e5e8eb;
 background:#111418 radial-gradient(#252a31 1px,transparent 1px) 0 0/22px 22px}
 form,.c{background:#1c2127;padding:1.6rem;border:1px solid #383e47;border-top:2px solid #2d72d2;display:grid;gap:.8rem;width:min(340px,90vw)}
 h2{margin:0;font:600 .8rem/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.18em;text-transform:uppercase}
-h2:before{content:"";display:inline-block;width:.55rem;height:.55rem;background:#2d72d2;margin-right:.6rem}
+h2:before{content:"";display:inline-block;width:1.5rem;height:1.5rem;background:url(/logo.png) center/contain no-repeat;margin-right:.6rem;vertical-align:middle}
 input,button{font:inherit;padding:.6rem .8rem;border-radius:2px;border:1px solid #383e47;background:#111418;color:#e5e8eb}
 input:focus{outline:2px solid #2d72d2;outline-offset:-1px}
 button{background:#2d72d2;color:#fff;border:0;cursor:pointer;font-weight:600;letter-spacing:.04em}button:hover{background:#215db0}
@@ -188,6 +189,8 @@ export default {
     if (url.pathname === "/logout") {
       return new Response(null, { status: 303, headers: { location: "/login", "set-cookie": `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` } });
     }
+    // The icons are public, so the login page and the browser tab can show them before sign-in.
+    if (PUBLIC_ICONS.has(url.pathname)) return env.ASSETS.fetch(req);
     const s = await session(req, env);
     if (!s) {
       if (url.pathname.startsWith("/data/")) return new Response("Unauthorized", { status: 401 });

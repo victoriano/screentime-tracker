@@ -11,8 +11,17 @@ guard getppid() == dashboardPID else { exit(0) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-let icon = NSImage(systemSymbolName: "clock", accessibilityDescription: "ScreenTimeTracker")
-icon?.isTemplate = true
+// The project icon (assets/menubar.png, copied next to this binary by install-dashboard.sh); a clock if missing.
+let iconFile = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("menubar.png").path
+let icon: NSImage? = {
+    if let path = iconFile, let img = NSImage(contentsOfFile: path) {
+        img.size = NSSize(width: 18, height: 18)
+        return img
+    }
+    let clock = NSImage(systemSymbolName: "clock", accessibilityDescription: "ScreenTimeTracker")
+    clock?.isTemplate = true
+    return clock
+}()
 item.button?.image = icon
 if icon == nil { item.button?.title = "ST" }
 item.button?.toolTip = "ScreenTimeTracker"

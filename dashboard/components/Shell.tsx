@@ -22,9 +22,8 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       <header className="sticky top-0 z-30 border-b border-base-300 bg-[#1c2127]/95 backdrop-blur">
         <div className="mx-auto flex h-11 max-w-7xl items-center gap-3 px-3 sm:px-5">
           <Link href="/" className="flex shrink-0 items-center gap-2">
-            <span className="grid h-5 w-5 place-items-center bg-primary">
-              <span className="h-2 w-2 border-2 border-white" />
-            </span>
+            {/* eslint-disable-next-line @next/next/no-img-element -- 64 px static file, same in the cloud export */}
+            <img src="/logo.png" alt="" width={22} height={22} className="h-[22px] w-[22px]" />
             <span className="num hidden text-[11px] font-semibold tracking-[0.2em] sm:inline">SCREENTIME</span>
           </Link>
           <span className="hidden h-5 w-px bg-base-300 sm:block" />
