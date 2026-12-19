@@ -70,7 +70,32 @@ install/install-dashboard.sh
 uv run scripts/entries.py --from 2026-12-01 --to 2026-12-17
 ```
 
-Without the Accessibility permission the agent still logs apps, but not window titles.
+Without the Accessibility permission the agent still logs apps, but not window titles. The app is
+signed with a designated requirement that names only its bundle id, so later reinstalls keep the
+permission. A Mac where an older build had it needs the switch turned off and on once more.
+
+## Check the setup
+
+```bash
+install/doctor.sh   # read-only: agent, Accessibility, extension per Chrome profile, jobs, data
+```
+
+It exits 1 when something is broken and prints the fix under each problem. The dashboard (top bar)
+and the menu bar icon also warn when an open Chrome profile has sent no signal for 10 minutes
+(`STT_EXTENSION_SILENT_MIN`). Profiles signed in with the same Google account share one signal.
+
+## Devices
+
+Each span carries the Mac's display name and a stable `device_id` (a hash of the hardware UUID,
+so it survives renames and migrations). Names can be merged without rewriting `tracker.db`:
+
+```bash
+uv run scripts/devices.py                         # names and ids seen, aliases
+uv run scripts/devices.py merge "New name" "Old name (2)"   # this Mac + old names -> one name
+```
+
+Aliases live in `~/Library/Application Support/screentime-tracker/devices.tsv`; the agent reads them
+at start and `build_db.py` applies them to older rows (`local_spans.device_raw` keeps the original).
 
 ## Refresh
 
@@ -102,7 +127,7 @@ Set `STT_CLOUD_DOMAIN`, `STT_CLOUD_EMAILS`, `STT_CLOUD_MAIL_FROM` and `STT_CLOUD
 
 ## Moving to a new Mac
 
-Copy `data/`, `local.env` and `~/Library/Application Support/screentime-tracker/tracker.db`, then run the setup steps 2 to 4.
+Copy `data/`, `local.env` and `~/Library/Application Support/screentime-tracker/tracker.db`, then run the setup steps 2 to 4 and `install/doctor.sh`. If the Mac now reports another name, merge it with `scripts/devices.py merge`.
 
 ## Privacy
 
