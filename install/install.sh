@@ -25,7 +25,9 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSUIElement</key><true/>
 </dict></plist>
 EOF
-codesign --force --sign - --identifier "$LABEL" "$APP"
+# Ad-hoc signature with a designated requirement on the bundle id (not the cdhash), so the Accessibility
+# permission survives rebuilds: macOS checks the requirement, and it stays the same from build to build.
+codesign --force --sign - --identifier "$LABEL" -r="designated => identifier \"$LABEL\"" "$APP"
 
 ln -sfn "$APP/Contents/MacOS/stt-agent" "$BIN/ScreenTimeTracker"
 cat > "$PLIST" <<EOF
