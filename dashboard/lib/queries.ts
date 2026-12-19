@@ -162,6 +162,8 @@ export function namedQuery(name: string, sp: URLSearchParams): string | null {
   const appWhere = apps.length ? ` AND app IN (${apps.map(lit).join(",")})` : "";
   const catWhere = cats.length ? ` AND category IN (${cats.map(lit).join(",")})` : "";
   switch (name) {
+    case "profile": // typical day: seconds per quarter hour (for projections of today)
+      return `SELECT hour(ts) * 4 + minute(ts) // 15 AS q, sum(seconds) AS s FROM activity WHERE ${where} GROUP BY 1 ORDER BY 1`;
     case "calendar":
       return `SELECT strftime(CAST(ts AS DATE), '%Y-%m-%d') AS day, round(sum(seconds)/3600, 2) AS hours, ${PULSE} AS pulse,
                      round(coalesce(sum(seconds) FILTER (origin = 'iphone'), 0)/3600, 2) AS phone

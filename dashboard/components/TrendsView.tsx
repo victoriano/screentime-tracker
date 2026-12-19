@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { expandCats, runQuery, type CatRow } from "@/lib/client";
 import { type Gran } from "@/lib/queries";
 import { catColor, fmtH, SCORE, SCORES, scoreOf } from "@/lib/semantics";
 import { AXIS, CategoryFilter, GRID, Loading, PageHead, Panel, Seg, TOOLTIP } from "./ui";
 import { useDevice } from "@/lib/device";
+import { bucketEnd, progress, useDoneToday } from "@/lib/projection";
 
 type TRow = { bucket: string; category: string; hours: number; days: number; per_day: number };
 type Metric = "perday" | "hours" | "share";
@@ -48,6 +49,7 @@ export default function TrendsView() {
   const [loading, setLoading] = useState(true);
 
   const [dev] = useDevice();
+  const f = useDoneToday(dev);
   useEffect(() => { runQuery<CatRow>("categories", { dev }).then(setCatList); }, [dev]);
 
   useEffect(() => {
@@ -71,8 +73,18 @@ export default function TrendsView() {
   const selected = useMemo(() => new Set(expandCats(filter, catList)), [filter, catList]);
 
   const model = useMemo(() => {
-    const all = rows ?? [];
-    const buckets = [...new Set(all.map((r) => r.bucket))].sort();
+    const raw = rows ?? [];
+    const buckets = [...new Set(raw.map((r) => r.bucket))].sort();
+    // Period in progress: project the last bucket to its end (totals by elapsed time, per day by today's share of a typical day).
+    const lastB = buckets.at(-1);
+    const prog = lastB ? progress(lastB, bucketEnd(lastB, gran), f) : null;
+    const projB = prog ? lastB : null;
+    const all = raw.map((r) => r.bucket !== projB ? r : {
+      ...r,
+      hours: (r.hours * prog!.n) / Math.max(0.1, prog!.done),
+      per_day: r.days >= 1 ? (r.per_day * r.days) / Math.max(0.1, r.days - 1 + f) : r.per_day,
+    });
+    const lbl = (b: string) => fmtBucket(b, gran) + (b === projB ? " · proyección" : "");
     const days = new Map<string, number>(), total = new Map<string, number>();
     for (const r of all) { days.set(r.bucket, r.days); total.set(r.bucket, (total.get(r.bucket) ?? 0) + r.per_day); }
     const keep = (c: string) => selected.size === 0 || selected.has(c);
@@ -88,7 +100,7 @@ export default function TrendsView() {
     // per_day: each device averaged over its own days with data, then summed (the iPhone has only recent data).
     const val = (b: string, h: number, p: number) => (metric === "hours" ? h : metric === "perday" ? p : (100 * p) / Math.max(1e-9, total.get(b) ?? 1));
     const byB = new Map<string, Record<string, number | string>>(
-      buckets.map((b) => [b, { bucket: b, label: fmtBucket(b, gran), ...Object.fromEntries(keys.map((k) => [k.key, 0])) }]));
+      buckets.map((b) => [b, { bucket: b, label: lbl(b), ...Object.fromEntries(keys.map((k) => [k.key, 0])) }]));
     for (const r of all) {
       if (!keep(r.category)) continue;
       const o = byB.get(r.bucket)!;
@@ -111,18 +123,21 @@ export default function TrendsView() {
     }
     const share = buckets.map((b) => {
       const t = Math.max(1e-9, total.get(b) ?? 1), v = gb.get(b) ?? { g: 0, bad: 0 };
-      return { label: fmtBucket(b, gran), good: Math.round((100 * v.g) / t), bad: Math.round((100 * v.bad) / t) };
+      return { label: lbl(b), good: Math.round((100 * v.g) / t), bad: Math.round((100 * v.bad) / t) };
     });
     // Small multiples: hours per day for each category, last bucket vs. the average of the range.
     const multiples = cats.map((c) => {
-      const series = buckets.map((b) => ({ b, label: fmtBucket(b, gran), v: cell.get(`${b}|${c.category}`) ?? 0 }));
-      const avg = series.reduce((a, s) => a + s.v, 0) / Math.max(1, series.length);
+      const series = buckets.map((b) => ({ b, label: lbl(b), v: cell.get(`${b}|${c.category}`) ?? 0 }));
+      // Average of the closed periods only, so the projection is compared with finished ones.
+      const closed = projB ? series.slice(0, -1) : series;
+      const avg = closed.reduce((a, s) => a + s.v, 0) / Math.max(1, closed.length);
       const prev = series.length > 1 ? series[series.length - 2].v : avg;
       const last = series.at(-1)?.v ?? 0;
       return { ...c, series, avg, last, prev, score: scoreOf(c.category, prodOf.get(c.category)), color: catColor(c.category, prodOf.get(c.category)) };
     });
-    return { data, keys, share, multiples };
-  }, [rows, selected, group, metric, gran, prodOf]);
+    const projFrom = projB && buckets.length > 1 ? fmtBucket(buckets[buckets.length - 2], gran) : null;
+    return { data, keys, share, multiples, projected: !!projB, projFrom, projTo: projB ? lbl(projB) : null };
+  }, [rows, selected, group, metric, gran, prodOf, f]);
 
   const unit = metric === "share" ? "%" : "h";
   const fmt = (v: number) => (metric === "share" ? `${Math.round(v)}%` : fmtH(v));
@@ -159,6 +174,8 @@ export default function TrendsView() {
               <XAxis dataKey="label" minTickGap={30} {...AXIS} />
               <YAxis unit={unit} width={40} {...AXIS} domain={metric === "share" ? [0, 100] : undefined} />
               <Tooltip {...TOOLTIP} formatter={(v) => fmt(Number(v))} itemSorter={(i) => -Number(i.value)} />
+              {model.projFrom && <ReferenceArea x1={model.projFrom} x2={model.projTo!} fill="#ffffff" fillOpacity={0.05} stroke="#5f6b7c" strokeDasharray="3 3"
+                label={{ value: "PROY.", position: "insideTopRight", fill: "#8f99a8", fontSize: 10 }} />}
               {model.keys.map((k) => (
                 <Area key={k.key} dataKey={k.key} name={k.name} stackId="a" stroke={k.color} strokeWidth={1}
                   fill={k.color} fillOpacity={0.55} type="monotone" isAnimationActive={false} />
@@ -175,13 +192,14 @@ export default function TrendsView() {
               <YAxis unit="%" width={40} domain={[0, 100]} {...AXIS} />
               <ReferenceLine y={50} stroke="#383e47" />
               <Tooltip {...TOOLTIP} formatter={(v) => `${v}%`} />
+              {model.projFrom && <ReferenceArea x1={model.projFrom} x2={model.projTo!} fill="#ffffff" fillOpacity={0.05} stroke="#5f6b7c" strokeDasharray="3 3" />}
               <Line dataKey="good" name="Productivo" stroke={SCORE[2].color} strokeWidth={2} dot={false} type="monotone" isAnimationActive={false} />
               <Line dataKey="bad" name="Distracción" stroke={SCORE[-2].color} strokeWidth={2} dot={false} type="monotone" isAnimationActive={false} />
             </LineChart>
           </ResponsiveContainer>
         </Panel>
 
-        <Panel title="Cada categoría · horas por día" right={<span className="label-xs">último periodo vs media</span>}>
+        <Panel title="Cada categoría · horas por día" right={<span className="label-xs">{model.projected ? "periodo en curso (proyección) vs media" : "último periodo vs media"}</span>}>
           <div className="grid border-l border-t border-[#2f343c] sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {model.multiples.map((m) => {
               const delta = m.last - m.avg;
@@ -195,7 +213,8 @@ export default function TrendsView() {
                     <span className="num text-[11px]" style={{ color: tone }}>{delta >= 0 ? "▲" : "▼"} {fmtH(Math.abs(delta))}</span>
                   </div>
                   <div className="num flex items-baseline gap-2">
-                    <span className="text-lg font-semibold text-white">{fmtH(m.last)}</span>
+                    <span className="text-lg font-semibold text-white">{model.projected && "~"}{fmtH(m.last)}</span>
+                    {model.projected && <span className="text-[10px] text-[#8f99a8]">proy.</span>}
                     <span className="text-[10px] text-[#8f99a8]">media {fmtH(m.avg)}</span>
                   </div>
                   <ResponsiveContainer width="100%" height={40}>

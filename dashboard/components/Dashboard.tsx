@@ -10,6 +10,7 @@ import { catColor, fmtH, pulseColor, SCORE, SCORES, scoreOf, type Score } from "
 import { AXIS, Dot, GRID, Kpi, Loading, MacIcon, PageHead, Panel, PhoneIcon, ScoreLegend, Seg, TOOLTIP } from "./ui";
 import { DEVICE_COLOR, DEVICE_LABEL, useDevice } from "@/lib/device";
 import PhonePanels from "./PhonePanels";
+import { bucketEnd, progress, projTotal, todayIso, useDoneToday } from "@/lib/projection";
 
 type Row = Record<string, number | string | null>;
 type Stats = {
@@ -38,6 +39,8 @@ export default function Dashboard() {
   const router = useRouter();
   const [dev] = useDevice();
   const [colorBy, setColorBy] = useState<"score" | "dev">("score");
+  const f = useDoneToday(dev);
+  const today = todayIso();
 
   useEffect(() => {
     let alive = true;
@@ -74,18 +77,29 @@ export default function Dashboard() {
       o[`s${s}`] = Number(o[`s${s}`]) + Number(r.hours);
       m.set(k, o);
     }
-    if (weekly) for (const o of m.values()) for (const s of SCORES) o[`s${s}`] = Number(o[`s${s}`]) / 7;
+    // Days a bucket counts: 7 for a past week; the current week only counts its elapsed days (today by its share of a typical day).
+    const wk = weekStart(today), curWeekDays = (Date.parse(today) - Date.parse(wk)) / 864e5 + f;
+    const div = (k: string) => (!weekly ? 1 : k === wk ? curWeekDays : 7);
+    for (const o of m.values()) for (const s of SCORES) o[`s${s}`] = Number(o[`s${s}`]) / div(String(o.day));
     for (const o of m.values()) for (const s of SCORES) o[`s${s}`] = Math.round(Number(o[`s${s}`]) * 100) / 100;
+    // Today: the rest of the day as a translucent "projection" segment.
+    const proj = (o: Record<string, number | string>, keys: string[]) => {
+      if (weekly || o.day !== today || f >= 1) return;
+      const t = keys.reduce((a, k) => a + Number(o[k] ?? 0), 0);
+      o.proj = Math.round(t * (1 / f - 1) * 100) / 100;
+    };
+    for (const o of m.values()) proj(o, SCORES.map((s) => `s${s}`));
     const dm = new Map<string, { day: string; mac: number; iphone: number }>();
     for (const r of data?.devices ?? []) {
       const k = weekly ? weekStart(String(r.day)) : String(r.day);
       const o = dm.get(k) ?? { day: k, mac: 0, iphone: 0 };
-      o[r.dev === "iphone" ? "iphone" : "mac"] += Number(r.hours) / (weekly ? 7 : 1);
+      o[r.dev === "iphone" ? "iphone" : "mac"] += Number(r.hours) / div(k);
       dm.set(k, o);
     }
-    const devRows = [...dm.values()].map((o) => ({ ...o, mac: Math.round(o.mac * 100) / 100, iphone: Math.round(o.iphone * 100) / 100 }));
+    const devRows = [...dm.values()].map((o) => ({ ...o, mac: Math.round(o.mac * 100) / 100, iphone: Math.round(o.iphone * 100) / 100 }) as Record<string, number | string>);
+    for (const o of devRows) proj(o, ["mac", "iphone"]);
     return { rows: [...m.values()], devRows, weekly };
-  }, [data]);
+  }, [data, f, today]);
 
   // Mac vs iPhone: total hours, days with data and hours per day of each device, plus a daily series.
   const devs = useMemo(() => {
@@ -125,8 +139,27 @@ export default function Dashboard() {
   const yoy = useMemo(() => {
     const rows: Row[] = MONTHS.map((m) => ({ month: m }));
     for (const r of data?.monthly ?? []) rows[Number(r.month) - 1][String(r.year)] = r.hours;
+    // Current month: dashed projection to the end of the month, from last month's real value.
+    const y = today.slice(0, 4), mi = Number(today.slice(5, 7)) - 1, ms = `${today.slice(0, 7)}-01`;
+    const p = progress(ms, bucketEnd(ms, "month"), f), cur = rows[mi][y];
+    if (p && cur != null) {
+      rows[mi][`${y}p`] = Math.round(projTotal(Number(cur), p) * 10) / 10;
+      if (mi > 0 && rows[mi - 1][y] != null) rows[mi - 1][`${y}p`] = rows[mi - 1][y];
+    }
     return rows;
-  }, [data]);
+  }, [data, f, today]);
+
+  // Current year: the rest of the year, projected, stacked on top of its bar.
+  const yearly = useMemo(() => (data?.yearly ?? []).map((r) => {
+    const y = String(r.year), p = progress(`${y}-01-01`, `${Number(y) + 1}-01-01`, f);
+    return p ? { ...r, proj: Math.round(projTotal(Number(r.hours), p) - Number(r.hours)) } : r;
+  }), [data, f]);
+
+  // KPI: projected total for a year preset that is still in progress.
+  const projYear = useMemo(() => {
+    const p = /^\d{4}$/.test(preset) ? progress(from, to, f) : null;
+    return p && data ? projTotal(Number(data.summary.hours ?? 0), p) : null;
+  }, [preset, from, to, f, data]);
 
   const heat = useMemo(() => {
     const m = new Map<string, Row>();
@@ -159,7 +192,8 @@ export default function Dashboard() {
         <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
           <div className="grid grid-cols-2 gap-px border border-base-300 bg-base-300 sm:grid-cols-3 lg:grid-cols-6">
             {[
-              <Kpi key="h" label="Horas" value={Math.round(Number(data.summary.hours ?? 0)).toLocaleString("es-ES")} unit="h" />,
+              <Kpi key="h" label="Horas" value={Math.round(Number(data.summary.hours ?? 0)).toLocaleString("es-ES")} unit="h"
+                hint={projYear ? `proyección ≈ ${Math.round(projYear).toLocaleString("es-ES")}h` : undefined} />,
               <Kpi key="d" label="Días con datos" value={data.summary.days}
                 hint={dev === "all" && data.summary.phone_days ? `Mac ${data.summary.mac_days ?? 0} · iPhone ${data.summary.phone_days}` : undefined} />,
               <Kpi key="m" label="Media / día" value={fmtH(Number(data.summary.per_day ?? 0))}
@@ -208,9 +242,10 @@ export default function Dashboard() {
                   : [...SCORES].reverse().map((s) => (
                     <Bar key={s} dataKey={`s${s}`} name={SCORE[s].label} stackId="a" fill={SCORE[s].color} isAnimationActive={false} />
                   ))}
+                <Bar dataKey="proj" name="Proyección resto del día" stackId="a" fill="#ffffff" fillOpacity={0.12} stroke="#8f99a8" strokeDasharray="2 2" isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
-            <p className="label-xs mt-1">Clic en una barra para abrir ese día</p>
+            <p className="label-xs mt-1">Clic en una barra para abrir ese día{daily.weekly ? " · la semana en curso cuenta solo sus días transcurridos" : " · hoy, en gris, la proyección del resto del día"}</p>
           </Panel>
 
           <div className="grid gap-4 lg:grid-cols-5">
@@ -301,31 +336,35 @@ export default function Dashboard() {
                 <LineChart data={yoy}>
                   <CartesianGrid {...GRID} />
                   <XAxis dataKey="month" {...AXIS} /><YAxis unit="h" width={40} {...AXIS} />
-                  <Tooltip {...TOOLTIP} />
+                  <Tooltip {...TOOLTIP} formatter={(v, n) => [`${Math.round(Number(v))}h`, String(n).endsWith("p") ? `${String(n).slice(0, -1)} proyección` : n]} />
                   {years.map((y, i) => {
                     const last = y === years[years.length - 1], prev = y === years[years.length - 2];
                     return <Line key={y} dataKey={String(y)} dot={false} isAnimationActive={false}
                       strokeWidth={last ? 2.5 : prev ? 1.75 : 1}
                       stroke={last ? "#4c90f0" : prev ? "#ec9a3c" : `rgba(143,153,168,${0.15 + (0.45 * i) / Math.max(1, years.length)})`} />;
                   })}
+                  {yoy.some((r) => r[`${today.slice(0, 4)}p`] != null) && <Line dataKey={`${today.slice(0, 4)}p`} dot={{ r: 2.5, fill: "#4c90f0" }} isAnimationActive={false}
+                    stroke="#4c90f0" strokeWidth={2} strokeDasharray="4 3" connectNulls />}
                 </LineChart>
               </ResponsiveContainer>
               <div className="label-xs mt-1 flex gap-3">
                 <span className="flex items-center gap-1.5"><Dot color="#4c90f0" />{years.at(-1)}</span>
                 <span className="flex items-center gap-1.5"><Dot color="#ec9a3c" />{years.at(-2)}</span>
                 <span className="flex items-center gap-1.5"><Dot color="#5f6b7c" />años anteriores</span>
+                <span className="flex items-center gap-1.5"><span className="w-3 border-t-2 border-dashed border-[#4c90f0]" />proyección mes en curso</span>
               </div>
             </Panel>
 
             <Panel title="Por año · horas y pulse">
               <ResponsiveContainer width="100%" height={240}>
-                <ComposedChart data={data.yearly}>
+                <ComposedChart data={yearly}>
                   <CartesianGrid {...GRID} />
                   <XAxis dataKey="year" {...AXIS} />
                   <YAxis yAxisId="h" unit="h" width={44} {...AXIS} />
                   <YAxis yAxisId="p" orientation="right" domain={[0, 100]} width={28} {...AXIS} />
                   <Tooltip {...TOOLTIP} />
-                  <Bar yAxisId="h" dataKey="hours" name="Horas" fill="#2d72d2" isAnimationActive={false} />
+                  <Bar yAxisId="h" dataKey="hours" name="Horas" stackId="h" fill="#2d72d2" isAnimationActive={false} />
+                  <Bar yAxisId="h" dataKey="proj" name="Proyección resto del año" stackId="h" fill="#2d72d2" fillOpacity={0.25} stroke="#4c90f0" strokeDasharray="3 3" isAnimationActive={false} />
                   <Line yAxisId="p" dataKey="pulse" name="Pulse" stroke="#32a467" strokeWidth={2} dot={{ r: 2, fill: "#32a467" }} isAnimationActive={false} />
                 </ComposedChart>
               </ResponsiveContainer>

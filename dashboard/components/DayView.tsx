@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { CLOUD, runQuery } from "@/lib/client";
 import { useDevice } from "@/lib/device";
+import { useDoneToday } from "@/lib/projection";
 import { catColor, fmtH, SCORE, scoreOf } from "@/lib/semantics";
 import { Dot, Kpi, Loading, PageHead, Panel, ScoreLegend, Seg } from "./ui";
 
@@ -107,6 +108,7 @@ export default function DayView() {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"apps" | "phone" | "cats" | "ai">("apps"); // mobile: one column at a time
   const [dev] = useDevice();
+  const f = useDoneToday(dev);
   const [phone, setPhone] = useState<Seg[]>([]);
   const withMac = dev !== "iphone", withPhone = dev !== "mac";
   const curTab = !withMac && tab === "apps" ? "phone" : !withPhone && tab === "phone" ? "apps" : tab;
@@ -224,7 +226,8 @@ export default function DayView() {
         <div className="grid grid-cols-2 gap-px border border-base-300 bg-base-300 sm:grid-cols-4">
           {[
             <Kpi key="a" label="Activo" value={fmtMin(view.totalMin)}
-              hint={withMac && withPhone && view.phoneMin > 0 ? `Mac ${fmtMin(view.macMin)} · iPhone ${fmtMin(view.phoneMin)}` : undefined} />,
+              hint={[date === today && f < 1 && view.totalMin > 0 ? `proyección ≈ ${fmtMin(view.totalMin / f)}` : "",
+                withMac && withPhone && view.phoneMin > 0 ? `Mac ${fmtMin(view.macMin)} · iPhone ${fmtMin(view.phoneMin)}` : ""].filter(Boolean).join(" · ") || undefined} />,
             <Kpi key="g" label="Productivo" value={fmtMin(view.good)} tone={SCORE[2].color}
               hint={view.totalMin ? `${Math.round((100 * view.good) / view.totalMin)}%` : undefined} />,
             <Kpi key="b" label="Distracción" value={fmtMin(view.bad)} tone={SCORE[-2].color}

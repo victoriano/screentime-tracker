@@ -6,6 +6,7 @@ import { expandCats, runQuery, type CatRow } from "@/lib/client";
 import { catColor, fmtH, GROUPS, pulseColor, SCORE, type Group } from "@/lib/semantics";
 import { CategoryFilter, Dot, Kpi, Loading, PageHead, Panel, Seg } from "./ui";
 import { useDevice } from "@/lib/device";
+import { bucketEnd, progress, projTotal, useDoneToday } from "@/lib/projection";
 
 type DayRow = { day: string; hours: number; pulse: number | null; phone: number };
 
@@ -31,6 +32,9 @@ export default function CalendarView() {
   const [catList, setCatList] = useState<CatRow[]>([]);
   const [rows, setRows] = useState<DayRow[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const f = useDoneToday(dev);
+  // "Xh → ~Yh" for a period [start, end) still in progress.
+  const projOf = (h: number, start: string, end: string) => { const p = progress(start, end, f); return p ? projTotal(h, p) : null; };
 
   useEffect(() => {
     runQuery<{ year: number }>("years", { dev }).then((r) => setYears(r.map((x) => Number(x.year))));
@@ -107,7 +111,8 @@ export default function CalendarView() {
 
       <div className="grid grid-cols-2 gap-px border border-base-300 bg-base-300 sm:grid-cols-5">
         {[
-          <Kpi key="t" label="Horas" value={Math.round(stats.total).toLocaleString("es-ES")} unit="h" tone={base} />,
+          <Kpi key="t" label="Horas" value={Math.round(stats.total).toLocaleString("es-ES")} unit="h" tone={base}
+            hint={(() => { const y = scope === "year" ? projOf(stats.total, `${year}-01-01`, `${year + 1}-01-01`) : null; return y ? `proyección ≈ ${Math.round(y).toLocaleString("es-ES")}h` : undefined; })()} />,
           <Kpi key="d" label="Días con uso" value={stats.days} tone={base} />,
           <Kpi key="m" label="Media / día" value={fmtH(stats.mean)} hint={stats.phoneDays && stats.macDays ? `Mac ${stats.macDays} d · iPhone ${stats.phoneDays} d` : undefined} tone={base} />,
           <Kpi key="x" label="Día máximo" value={stats.max ? fmtH(stats.max.hours) : "–"} hint={stats.max?.day} tone={base} />,
@@ -124,9 +129,10 @@ export default function CalendarView() {
               const pad = (first.getDay() + 6) % 7;
               const days = Array.from({ length: n }, (_, i) => iso(new Date(year, mi, i + 1)));
               const monthH = days.reduce((a, d) => a + (stats.m.get(d)?.hours ?? 0), 0);
+              const monthP = projOf(monthH, days[0], bucketEnd(days[0], "month"));
               return (
                 <Panel key={name} title={name} bodyClass="p-2"
-                  right={<span className="num text-[11px] text-[#abb3bf]">{Math.round(monthH)}h</span>}>
+                  right={<span className="num text-[11px] text-[#abb3bf]" title={monthP ? "proyección a fin de mes" : undefined}>{Math.round(monthH)}h{monthP && <span className="text-[#8f99a8]"> → ~{Math.round(monthP)}h</span>}</span>}>
                   <div className="grid grid-cols-7 gap-0.5">
                     {DOW.map((d) => <span key={d} className="label-xs text-center !text-[9px]">{d}</span>)}
                     {Array.from({ length: pad }, (_, i) => <span key={`p${i}`} />)}
@@ -165,6 +171,7 @@ export default function CalendarView() {
                     <div className="w-12 shrink-0 pt-0.5">
                       <button className="num text-[11px] text-white hover:text-primary" onClick={() => { setYear(y); setScope("year"); }}>{y}</button>
                       <div className="num text-[9px] text-[#8f99a8]">{Math.round(yearH)}h</div>
+                      {(() => { const pY = projOf(yearH, `${y}-01-01`, `${y + 1}-01-01`); return pY ? <div className="num text-[9px] text-[#5f6b7c]" title="proyección a fin de año">~{Math.round(pY)}h</div> : null; })()}
                     </div>
                     <div className="grid flex-1 grid-flow-col grid-rows-7 gap-px" style={{ gridTemplateColumns: "repeat(54, minmax(0, 1fr))" }}>
                       {Array.from({ length: pad }, (_, i) => <span key={`p${i}`} />)}
