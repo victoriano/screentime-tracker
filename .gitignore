@@ -5,3 +5,5 @@ node_modules/
 *.duckdb
 *.parquet
 local.env
+__pycache__/
+*.pyc
