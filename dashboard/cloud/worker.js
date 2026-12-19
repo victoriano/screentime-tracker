@@ -141,7 +141,7 @@ async function data(req, env, url) {
   const versioned = key.match(/^v\/[^/]+\/(.+)$/);
   if (versioned) key = versioned[1];
   // Only what the dashboard needs; raw RescueTime exports stay unreachable from the web.
-  if (!/^(parquet\/|entries\/|config\/labels\.json$)/.test(key)) return new Response("Not found", { status: 404 });
+  if (!/^(parquet\/|entries\/|snap\/|config\/labels\.json$)/.test(key)) return new Response("Not found", { status: 404 });
 
   const headers = new Headers({ "accept-ranges": "bytes" });
   headers.set("cache-control", versioned ? "private, max-age=31536000, immutable" : "private, no-cache");
@@ -173,7 +173,9 @@ async function data(req, env, url) {
     headers.set("content-length", String(length));
     return new Response(obj.body, { status: 206, headers });
   }
-  headers.set("content-length", String(obj.size));
+  // JSON (snapshots, entries): no fixed length, so Cloudflare can compress it on the way out (~10x).
+  if (key.endsWith(".json")) headers.set("content-type", "application/json; charset=utf-8");
+  else headers.set("content-length", String(obj.size));
   return new Response(obj.body, { headers });
 }
 

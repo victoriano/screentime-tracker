@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import { DeviceSeg } from "./ui";
 
 const CLOUD = process.env.NEXT_PUBLIC_STT_CLOUD === "1";
@@ -39,7 +40,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           <DeviceSeg />
           <span className="label-xs hidden shrink-0 items-center gap-1.5 lg:flex">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" />
-            {CLOUD ? "R2 · cada hora" : "local · en vivo"}
+            {CLOUD ? <Freshness /> : "local · en vivo"}
           </span>
           {CLOUD && <a href="/logout" className="label-xs shrink-0 hover:text-white">Salir</a>}
         </div>
@@ -49,4 +50,18 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       </main>
     </>
   );
+}
+
+/** Hosted mode: how old the data is (time of the last rebuild that produced the snapshots). */
+function Freshness() {
+  const [at, setAt] = useState<string | null>(null);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    import("@/lib/cloud").then((m) => m.snapManifest()).then((x) => setAt(x?.generated ?? null));
+    const t = setInterval(() => tick((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  if (!at) return <>R2</>;
+  const min = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 60_000));
+  return <>R2 · {min < 1 ? "ahora" : min < 60 ? `hace ${min} min` : `hace ${Math.round(min / 60)} h`}</>;
 }
