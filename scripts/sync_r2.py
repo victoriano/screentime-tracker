@@ -6,6 +6,7 @@
 
   s3://screentime/parquet/...          mirror of data/parquet (stale objects removed)
   s3://screentime/raw/rescuetime/...   original API JSON + web archive files (never deleted remotely)
+  s3://screentime/entries/, config/     AI time entries and labels, read by the hosted dashboard
 
 Credentials (env vars or ./local.env, git-ignored), either:
   R2_ACCOUNT_ID + R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY   (an R2 API token), or
@@ -81,11 +82,19 @@ def main():
                 out[o["Key"]] = (o["Size"], o["ETag"].strip('"'))
         return out
 
-    jobs = [(DATA / "parquet", "parquet/", True), (DATA / "rescuetime" / "raw", "raw/rescuetime/", False)]
+    jobs = [
+        (DATA / "parquet", "parquet/", True),
+        (DATA / "rescuetime" / "raw", "raw/rescuetime/", False),
+        # Read by the hosted dashboard (dashboard/cloud): AI time entries and their labels.
+        (DATA / "entries", "entries/", True),
+        (ROOT / "config", "config/", False),
+    ]
     up = skip = deleted = 0
     for local_dir, prefix, mirror in jobs:
         rem = remote(prefix)
         seen = set()
+        if not local_dir.exists():
+            continue
         for p in sorted(local_dir.rglob("*")):
             if not p.is_file() or p.name.startswith("."):
                 continue

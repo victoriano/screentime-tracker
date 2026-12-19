@@ -1,0 +1,12 @@
+[
+  { "name": "Programación", "color": "#7c5cff", "description": "Writing, reading or debugging code: IDEs, terminals, GitHub, coding agents, docs of libraries while building." },
+  { "name": "Diseño", "color": "#e85d9c", "description": "Visual or product design: Figma, image tools, mockups, slides layout, landing pages." },
+  { "name": "Investigación", "color": "#00a389", "description": "Looking things up to learn or decide: reading articles, papers, search, asking AI assistants questions, comparing products." },
+  { "name": "Escritura", "color": "#3e8fe8", "description": "Writing documents, posts, specs or long emails: Notion, Google Docs, blog editors." },
+  { "name": "Planificación", "color": "#f2a900", "description": "Organising work: task managers, calendars, roadmaps, spreadsheets for planning, OKRs." },
+  { "name": "Comunicación", "color": "#ff7043", "description": "Back-and-forth with people: email inbox, Slack, WhatsApp, Telegram, Teams chats." },
+  { "name": "Reuniones", "color": "#d61800", "description": "Calls and video meetings: Google Meet, Zoom, Teams calls, FaceTime." },
+  { "name": "Revisión", "color": "#0055c4", "description": "Reviewing others' work and giving feedback: pull requests, comments on docs or designs." },
+  { "name": "Gestiones", "color": "#8d6e63", "description": "Admin and personal errands: banking, invoices, taxes, bookings, shopping, government sites." },
+  { "name": "Ocio", "color": "#b7b7b7", "description": "Breaks and entertainment: social media feeds, YouTube for fun, news browsing, games." }
+]

@@ -21,11 +21,21 @@ from pathlib import Path
 
 import duckdb
 
+import iphone_import
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 DB = DATA / "screentime.duckdb"
 TRACKER = Path.home() / "Library/Application Support/screentime-tracker/tracker.db"
 OVERRIDES = ROOT / "config" / "categories.csv"
+IPHONE_APPS = ROOT / "config" / "iphone_apps.csv"
+IPHONE = DATA / "iphone"
+
+# Archive new iPhone events first (Apple keeps only ~4 weeks); never fatal.
+try:
+    iphone_import.main()
+except Exception as e:  # noqa: BLE001
+    print(f"iphone: import failed ({e.__class__.__name__}: {e})")
 
 tmp = DB.with_suffix(".tmp.duckdb")
 if tmp.exists():
@@ -69,8 +79,23 @@ SELECT subcategory, arg_max(category, n) AS category FROM (
 # 3) Latest categorisation per activity (case-insensitive), for local data.
 con.execute("""
 CREATE TABLE activity_map AS
-SELECT lower(activity) AS key, arg_max(subcategory, ts) AS subcategory, arg_max(productivity, ts) AS productivity
-FROM rt_api GROUP BY 1
+-- One row per app/site as RescueTime categorised it (latest wins), with usage stats.
+-- kind: 'website' when the name looks like a host (has a dot or a port, no spaces), else 'app' (heuristic).
+WITH a AS (
+  SELECT lower(activity) AS key,
+         arg_max(activity, seconds) AS activity,
+         arg_max(subcategory, ts) AS subcategory,
+         arg_max(productivity, ts) AS productivity,
+         round(sum(seconds) / 3600, 2) AS hours,
+         count(DISTINCT CAST(ts AS DATE)) AS days,
+         CAST(min(ts) AS DATE) AS first_seen, CAST(max(ts) AS DATE) AS last_seen
+  FROM rt_api GROUP BY 1)
+SELECT a.key, a.activity,
+       CASE WHEN regexp_matches(a.key, '^[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]+)?$|^localhost(:[0-9]+)?$')
+            THEN 'website' ELSE 'app' END AS kind,
+       a.subcategory, coalesce(m.category, a.subcategory) AS category,
+       a.productivity, a.hours, a.days, a.first_seen, a.last_seen
+FROM a LEFT JOIN subcat_map m USING (subcategory)
 """)
 if OVERRIDES.exists():
     con.execute("""
@@ -106,7 +131,52 @@ if TRACKER.exists():
 else:
     con.execute("CREATE TABLE local_activity(ts TIMESTAMP, seconds INTEGER, activity VARCHAR, document VARCHAR, source VARCHAR, app_name VARCHAR, bundle_id VARCHAR, url VARCHAR, browser_profile VARCHAR, device VARCHAR)")
 
-# 5) Unified table. RescueTime is the source of truth up to the first day of local data.
+# 5) iPhone: Biome app focus events -> sessions -> 5-minute buckets (source 'mobile', origin 'iphone').
+#    kind: app (counted), lock (lock screen; its end = an unlock), system/watch/mac (ignored).
+if (IPHONE / "app_events.parquet").exists():
+    apps = f"read_csv('{IPHONE_APPS}', header=true, all_varchar=true)" if IPHONE_APPS.exists() else \
+        "(SELECT NULL::VARCHAR bundle_id, NULL::VARCHAR name, NULL::VARCHAR category, NULL::VARCHAR productivity, NULL::VARCHAR kind WHERE false)"
+    visits = f"(SELECT ts AT TIME ZONE 'Europe/Madrid' AS t, nullif(regexp_extract(lower(url), '^https?://(?:www\\.|m\\.)?([^/:?#]+)', 1), '') AS domain FROM '{IPHONE / 'safari_visits.parquet'}')" \
+        if (IPHONE / "safari_visits.parquet").exists() else "(SELECT NULL::TIMESTAMP t, NULL::VARCHAR domain WHERE false)"
+    con.execute(f"""
+    CREATE TABLE iphone_sessions AS
+    WITH ev AS (SELECT DISTINCT ts AT TIME ZONE 'Europe/Madrid' AS t, bundle_id AS b, starting AS s FROM '{IPHONE / 'app_events.parquet'}'),
+    k AS (SELECT DISTINCT ev.b, CASE WHEN ev.b = 'com.apple.SleepLockScreen' THEN 'lock'
+                      WHEN a.kind IS NOT NULL THEN a.kind
+                      WHEN ev.b LIKE '%watchkitapp%' OR ev.b LIKE 'com.apple.carousel%' THEN 'watch'
+                      WHEN ev.b LIKE '/%' THEN 'mac' ELSE 'app' END AS kind,
+                 coalesce(a.name, regexp_extract(ev.b, '([^.]+)$', 1)) AS app,
+                 coalesce(nullif(a.category, ''), 'Uncategorized') AS category, coalesce(TRY_CAST(a.productivity AS INTEGER), 0) AS productivity
+          FROM ev LEFT JOIN {apps} a ON a.bundle_id = ev.b),
+    st AS (SELECT t, b, lead(t) OVER (ORDER BY t) AS nx FROM (SELECT DISTINCT ev.t, ev.b FROM ev JOIN k USING (b) WHERE ev.s AND k.kind IN ('app', 'lock'))),
+    en AS (SELECT DISTINCT t, b FROM ev WHERE NOT s),
+    se AS (SELECT st.t AS st, st.b, least(coalesce(en.t, st.t + INTERVAL 3 HOUR), coalesce(st.nx, st.t + INTERVAL 3 HOUR), st.t + INTERVAL 3 HOUR) AS en
+           FROM st ASOF LEFT JOIN en ON st.b = en.b AND en.t > st.t),
+    j AS (SELECT se.*, k.kind, k.app, k.category, k.productivity FROM se JOIN k USING (b) WHERE se.en > se.st),
+    -- A new "open" unless the same app was in front less than 15 s before (one sec's pause screen in between is skipped).
+    o AS (SELECT *, lag(b) OVER w AS pb, lag(en) OVER w AS pe FROM j WHERE kind = 'app' AND b <> 'wtf.riedel.one-sec' WINDOW w AS (ORDER BY st))
+    SELECT j.st, j.en, round(epoch(j.en) - epoch(j.st), 1) AS seconds, j.b AS bundle_id, j.app, j.category, j.productivity, j.kind,
+           coalesce(o.pb IS DISTINCT FROM o.b OR epoch(o.st) - epoch(o.pe) > 15, j.kind = 'app') AS opened
+    FROM j LEFT JOIN o USING (st, b) ORDER BY j.st
+    """)
+    con.execute(f"""
+    CREATE TABLE iphone_activity AS
+    WITH b AS (SELECT s.*, unnest(generate_series(time_bucket(INTERVAL 5 MINUTE, st), en, INTERVAL 5 MINUTE)) AS bucket
+               FROM iphone_sessions s WHERE kind = 'app'),
+    c AS (SELECT bucket, st, app, category, productivity, bundle_id,
+                 epoch(least(en, bucket + INTERVAL 5 MINUTE)) - epoch(greatest(st, bucket)) AS sec,
+                 least(en, bucket + INTERVAL 5 MINUTE) AS bend FROM b WHERE bucket < en),
+    w AS (SELECT c.*, CASE WHEN c.bundle_id = 'com.apple.mobilesafari' AND v.t >= c.st THEN v.domain END AS domain
+          FROM c ASOF LEFT JOIN {visits} v ON v.t <= c.bend)
+    SELECT bucket AS ts, CAST(round(sum(sec)) AS INTEGER) AS seconds, coalesce(domain, app) AS activity, 'iPhone' AS document,
+           any_value(category) AS app_category, any_value(productivity) AS app_productivity, domain IS NOT NULL AS is_web
+    FROM w GROUP BY bucket, coalesce(domain, app), domain IS NOT NULL HAVING sum(sec) >= 1
+    """)
+else:
+    con.execute("CREATE TABLE iphone_sessions(st TIMESTAMP, en TIMESTAMP, seconds DOUBLE, bundle_id VARCHAR, app VARCHAR, category VARCHAR, productivity INTEGER, kind VARCHAR, opened BOOLEAN)")
+    con.execute("CREATE TABLE iphone_activity(ts TIMESTAMP, seconds INTEGER, activity VARCHAR, document VARCHAR, app_category VARCHAR, app_productivity INTEGER, is_web BOOLEAN)")
+
+# 6) Unified table. RescueTime is the source of truth up to the first day of local data.
 con.execute("""
 CREATE TABLE activity AS
 -- Switch to local data the day after RescueTime stops logging (both overlap while RescueTime still runs).
@@ -125,8 +195,19 @@ loc AS (
   FROM local_activity l
   LEFT JOIN overrides o ON o.key = lower(l.activity)
   LEFT JOIN activity_map am ON am.key = lower(l.activity)
-  LEFT JOIN subcat_map m ON m.subcategory = coalesce(o.subcategory, am.subcategory), cutoff WHERE l.ts >= cutoff.d)
-SELECT * FROM rt UNION ALL SELECT * FROM loc
+  LEFT JOIN subcat_map m ON m.subcategory = coalesce(o.subcategory, am.subcategory), cutoff WHERE l.ts >= cutoff.d),
+ph AS (
+  -- Websites visited in Safari use the same categories as on the Mac; apps use config/iphone_apps.csv.
+  SELECT p.ts, p.seconds, p.activity, p.document,
+         CASE WHEN p.is_web THEN coalesce(o.subcategory, am.subcategory, p.app_category) ELSE p.app_category END AS subcategory,
+         CASE WHEN p.is_web THEN coalesce(o.category, m.category, am.subcategory, p.app_category) ELSE p.app_category END AS category,
+         CASE WHEN p.is_web THEN coalesce(o.productivity, am.productivity, p.app_productivity) ELSE p.app_productivity END AS productivity,
+         'mobile' AS source, 'iphone' AS origin
+  FROM iphone_activity p
+  LEFT JOIN overrides o ON p.is_web AND o.key = lower(p.activity)
+  LEFT JOIN activity_map am ON p.is_web AND am.key = lower(p.activity)
+  LEFT JOIN subcat_map m ON m.subcategory = coalesce(o.subcategory, am.subcategory))
+SELECT * FROM rt UNION ALL SELECT * FROM loc UNION ALL SELECT * FROM ph
 """)
 con.execute("CREATE INDEX activity_ts ON activity(ts)")
 # Portable copy for the dashboard (and any other tool): Parquet, sorted by time.
@@ -142,7 +223,8 @@ con.execute(f"COPY (SELECT *, year(ts) AS year FROM activity ORDER BY ts) TO '{P
 for name, sql in [("rescuetime_api", "SELECT * FROM rt_api ORDER BY ts"),
                   ("rescuetime_archive", "SELECT * FROM rt_archive ORDER BY ts_utc"),
                   ("subcategories", "SELECT * FROM subcat_map ORDER BY 1"),
-                  ("activity_categories", "SELECT * FROM activity_map ORDER BY 1")] + (
+                  ("activity_categories", "SELECT * FROM activity_map ORDER BY hours DESC"),
+                  ("iphone_sessions", "SELECT * FROM iphone_sessions ORDER BY st")] + (
                  [(t, f"SELECT * FROM {t}") for t in ("local_spans", "local_browser_events", "local_system_events")]
                  if TRACKER.exists() else []):
     con.execute(f"COPY ({sql}) TO '{PQ_TMP / (name + '.parquet')}' ({opts})")
@@ -153,9 +235,12 @@ if PQ.exists():
 os.replace(PQ_TMP, PQ)
 shutil.rmtree(old, ignore_errors=True)
 (DATA / "activity.parquet").unlink(missing_ok=True)
+# Human-friendly copy of the app/site -> category mapping (things used at least 6 minutes).
+con.execute(f"COPY (SELECT * FROM activity_map WHERE hours >= 0.1 ORDER BY hours DESC) TO '{DATA / 'activity_categories.csv'}' (HEADER)")
 
 for t, q in [("rt_api rows", "SELECT count(*) FROM rt_api"), ("archive rows", "SELECT count(*) FROM rt_archive"),
-             ("local spans", "SELECT count(*) FROM local_activity"), ("activity rows", "SELECT count(*) FROM activity"),
+             ("local spans", "SELECT count(*) FROM local_activity"),
+             ("iphone sess.", "SELECT count(*) FROM iphone_sessions"), ("activity rows", "SELECT count(*) FROM activity"),
              ("range", "SELECT min(ts)::VARCHAR || ' -> ' || max(ts)::VARCHAR FROM activity")]:
     print(f"{t:14s} {con.execute(q).fetchone()[0]}")
 con.close()

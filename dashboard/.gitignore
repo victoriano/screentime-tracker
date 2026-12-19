@@ -39,3 +39,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# hosted build (install/deploy-cloud.sh)
+/out/
+/cloud/wrangler.generated.jsonc
+/cloud/.wrangler/

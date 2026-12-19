@@ -1,6 +1,8 @@
 // stt-agent: local screen-time tracker (RescueTime-like), data stays on this Mac.
 // Captures every second: frontmost app, bundle id, focused window title (Accessibility),
 // idle time, screen lock / sleep, and the active Chrome tab (via the companion extension).
+// For an allowlist of AI chat apps (titles say nothing there) it also saves, every few minutes, the
+// visible text of the focused window via Accessibility (never password fields, never screenshots).
 // Writes merged spans to SQLite at ~/Library/Application Support/screentime-tracker/tracker.db
 import AppKit
 import ApplicationServices
@@ -32,6 +34,10 @@ final class DB {
           browser TEXT, window_id INTEGER, tab_id INTEGER, url TEXT, title TEXT, audible INTEGER, focused INTEGER, raw TEXT);
         CREATE INDEX IF NOT EXISTS be_ts ON browser_events(ts);
         CREATE TABLE IF NOT EXISTS system_events(id INTEGER PRIMARY KEY, ts REAL NOT NULL, event TEXT, detail TEXT);
+        CREATE TABLE IF NOT EXISTS context_snapshots(
+          id INTEGER PRIMARY KEY, ts REAL NOT NULL, bundle_id TEXT, app_name TEXT, window_title TEXT,
+          chars INTEGER, text TEXT);
+        CREATE INDEX IF NOT EXISTS cs_ts ON context_snapshots(ts);
         """)
     }
     func exec(_ sql: String) {
@@ -112,6 +118,76 @@ func focusedWindowTitle(pid: pid_t) -> String? {
     return (t?.isEmpty ?? true) ? nil : t
 }
 
+// MARK: - Context snapshots (visible text of AI chat apps)
+
+let CONTEXT_EVERY: Double = 120       // seconds between snapshots while the app stays in front
+let CONTEXT_MAX_CHARS = 6000
+let defaultContextApps: Set<String> = [
+    "com.openai.chat", "com.openai.codex", "com.anthropic.claudefordesktop", "app.openbot.desktop",
+    "ai.perplexity.mac", "com.perplexity.Perplexity", "com.google.GeminiMacOS", "ai.x.grok", "com.anysphere.sand", "ai.opencode.desktop",
+]
+// One bundle id per line in context-apps.txt replaces the default list ("-" alone disables snapshots).
+let contextApps: Set<String> = {
+    let f = support.appendingPathComponent("context-apps.txt")
+    guard let txt = try? String(contentsOf: f, encoding: .utf8) else { return defaultContextApps }
+    return Set(txt.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty && !$0.hasPrefix("#") && $0 != "-" })
+}()
+var lastContext: [String: (ts: Double, hash: Int)] = [:]
+let contextQueue = DispatchQueue(label: "context", qos: .utility)
+var contextBusy = false
+
+func axAttr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+    var v: CFTypeRef?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+}
+
+func visibleText(pid: pid_t) -> String? {
+    let app = AXUIElementCreateApplication(pid)
+    // Electron / Chromium apps only expose their tree when asked to.
+    AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    guard let w = axAttr(app, kAXFocusedWindowAttribute) else { return nil }
+    var out: [String] = [], seen = Set<String>(), total = 0, visited = 0
+    func walk(_ e: AXUIElement, _ depth: Int) {
+        if depth > 60 || visited > 6000 || total > CONTEXT_MAX_CHARS * 2 { return }
+        visited += 1
+        let role = axAttr(e, kAXRoleAttribute) as? String ?? ""
+        let sub = axAttr(e, kAXSubroleAttribute) as? String ?? ""
+        if role == "AXSecureTextField" || sub == "AXSecureTextField" { return }
+        if ["AXStaticText", "AXTextArea", "AXTextField", "AXHeading", "AXLink", "AXButton", "AXCell"].contains(role) {
+            for key in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+                if let t = (axAttr(e, key) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   t.count > 1, !seen.contains(t) {
+                    seen.insert(t); out.append(t); total += t.count; break
+                }
+            }
+        }
+        if let kids = axAttr(e, kAXChildrenAttribute) as? [AXUIElement] { for k in kids { walk(k, depth + 1) } }
+    }
+    walk(w as! AXUIElement, 0)
+    let text = out.joined(separator: "\n")
+    if text.isEmpty { return nil }
+    // Keep the end: in chat apps the latest messages are at the bottom.
+    return text.count > CONTEXT_MAX_CHARS ? String(text.suffix(CONTEXT_MAX_CHARS)) : text
+}
+
+func maybeSnapshot(_ a: Activity, pid: pid_t, now: Double) {
+    guard AXIsProcessTrusted(), !a.idle, let b = a.bundle, contextApps.contains(b), !contextBusy else { return }
+    if let last = lastContext[b], now - last.ts < CONTEXT_EVERY { return }
+    contextBusy = true
+    contextQueue.async {
+        let text = visibleText(pid: pid)
+        DispatchQueue.main.async {
+            contextBusy = false
+            lastContext[b] = (now, lastContext[b]?.hash ?? 0)
+            guard let t = text, t.hashValue != lastContext[b]?.hash else { return }
+            lastContext[b] = (now, t.hashValue)
+            store.insert("INSERT INTO context_snapshots(ts,bundle_id,app_name,window_title,chars,text) VALUES(?,?,?,?,?,?)",
+                         [now, b, a.app, a.title, t.count, t])
+        }
+    }
+}
+
 func sample(now: Double) -> Activity? {
     guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
     let bundle = front.bundleIdentifier
@@ -127,6 +203,7 @@ func sample(now: Double) -> Activity? {
         lock.unlock()
     }
     a.idle = idleSeconds() > IDLE_AFTER && !a.audible
+    maybeSnapshot(a, pid: front.processIdentifier, now: now)
     return a
 }
 

@@ -5,6 +5,7 @@ A local, private replacement for RescueTime on macOS.
 - **Export** your full RescueTime history (every 5-minute event since you joined) before you cancel.
 - **Keep logging** the same data (and more) with a tiny Mac agent plus a Chrome extension.
 - **Explore** it all in a local dashboard, with Parquet files you can query with DuckDB.
+- **See any day** as a timeline (apps, categories and AI-written time entries, like Rize), for today live or any day of your history.
 
 Nothing leaves your Mac unless you turn on the optional Cloudflare R2 backup.
 
@@ -22,6 +23,8 @@ Nothing leaves your Mac unless you turn on the optional Cloudflare R2 backup.
 | Bundle id, tab and window ids | — | ✓ |
 | Second-level timing (not 5-min buckets) | — | ✓ |
 | Idle, sleep, lock and wake events | — | ✓ |
+| Visible text of AI chat apps (ChatGPT, Claude…), local only | — | ✓ |
+| AI time entries (what you were doing, with a label) | — | ✓ |
 
 Local data uses your RescueTime categories and productivity scores, so old and new data share one timeline.
 
@@ -31,11 +34,12 @@ Local data uses your RescueTime categories and productivity scores, so old and n
 |---|---|
 | `scripts/rescuetime_export.py` | Downloads every RescueTime event via the Analytic Data API (5-min buckets: activity, window/page title, subcategory, productivity), one JSON per month in `data/rescuetime/raw/api/<source>/YYYY-MM.json`. Resumable. |
 | `data/rescuetime/raw/web/` | Optional: drop here the files from rescuetime.com › Settings › Data & Privacy (hourly CSV archive with top category, devices, preferences…). |
-| `agent/` | `stt-agent` (Swift): every second records frontmost app, bundle id, window title (Accessibility), idle (>3 min without input, unless audio plays), sleep/lock/wake. Writes to `~/Library/Application Support/screentime-tracker/tracker.db` (SQLite). Listens on `127.0.0.1:47621` for the extension. |
+| `agent/` | `stt-agent` (Swift): every second records frontmost app, bundle id, window title (Accessibility), idle (>3 min without input, unless audio plays), sleep/lock/wake. Writes to `~/Library/Application Support/screentime-tracker/tracker.db` (SQLite). Listens on `127.0.0.1:47621` for the extension. For AI chat apps, whose window titles say nothing, it also saves the visible text of the window every 2 minutes (table `context_snapshots`, max 6,000 characters, password fields skipped). Edit the app list in `~/Library/Application Support/screentime-tracker/context-apps.txt` (one bundle id per line, `-` to turn it off). |
 | `extension/` | Chrome MV3 extension: active tab URL, domain, title, audible, Chrome profile. Load it unpacked in every Chrome profile. |
 | `scripts/build_db.py` | Builds `data/screentime.duckdb` and Parquet files in `data/parquet/` (`activity/year=YYYY/`, raw RescueTime, local tables). One `activity` table (ts, seconds, activity, document, subcategory, category, productivity, source, origin) mixing RescueTime history and local data. Manual categories: `config/categories.csv` (`activity,subcategory,category,productivity`). |
 | `scripts/sync_r2.py` | Optional: uploads `data/parquet/` and the raw RescueTime files to a private Cloudflare R2 bucket. |
-| `dashboard/` | Next.js + DaisyUI + Recharts dashboard at http://localhost:3917: daily hours by productivity, categories, hour×weekday heatmap, top apps/sites, year over year, productivity pulse, search in titles. |
+| `scripts/entries.py` | Optional: AI time entries. Cuts a day into tasks and asks an LLM (any OpenAI-compatible API, e.g. OpenRouter) for a title, a short description and a label from `config/labels.json` (edit names, colors and descriptions there). Writes `data/entries/YYYY-MM-DD.json`. Incremental: the hourly job only sends new activity. |
+| `dashboard/` | Next.js + DaisyUI + Recharts dashboard at http://localhost:3917: daily hours by productivity, categories, hour×weekday heatmap, top apps/sites, year over year, productivity pulse, search in titles. `/day`: one day as a timeline with three columns (apps and sites, categories, AI entries), zoom 5 to 60 minutes. Today comes live from `tracker.db`; older days from the RescueTime history. |
 
 ## Requirements
 
@@ -58,8 +62,12 @@ launchctl kickstart -k gui/$(id -u)/local.screentime-tracker
 
 # 3. Chrome, in each profile: chrome://extensions › Developer mode › Load unpacked › extension/
 
-# 4. Optional: dashboard always on + nightly rebuild (and R2 upload) at 04:00
+# 4. Optional: dashboard always on + nightly rebuild (and R2 upload) at 04:00,
+#    plus hourly AI time entries if LLM_* is set in local.env
 install/install-dashboard.sh
+
+# AI entries for past days (costs LLM tokens, one call per day)
+uv run scripts/entries.py --from 2026-12-01 --to 2026-12-17
 ```
 
 Without the Accessibility permission the agent still logs apps, but not window titles.
@@ -81,13 +89,25 @@ FROM 'data/parquet/activity/*/*.parquet' GROUP BY 1 ORDER BY 1;
 From R2, after `CREATE SECRET (TYPE r2, KEY_ID '…', SECRET '…', ACCOUNT_ID '…');`,
 use `'r2://<bucket>/parquet/activity/*/*.parquet'`.
 
+## Hosted dashboard on Cloudflare (free plan)
+
+`install/deploy-cloud.sh` publishes the same dashboard as a Cloudflare Worker:
+
+- The Worker serves a static build of the Next.js app (`STT_CLOUD=1`) and the R2 bucket under `/data/`. Both sit behind a login by email link: only the addresses you list get one, sent with Cloudflare Email Routing. The session never expires while you keep using it; change `SESSION_KEY` to log out every device.
+- The browser runs the same SQL with DuckDB-WASM, reading the Parquet files from R2 with range requests. There is no server and no database to pay for.
+- Data is as fresh as the last R2 upload. The rebuild job uploads every hour, and AI entries and `config/labels.json` go up with it.
+- Raw RescueTime exports in the bucket are not reachable from the web. AI-app text snapshots never leave the Mac.
+
+Set `STT_CLOUD_DOMAIN`, `STT_CLOUD_EMAILS`, `STT_CLOUD_MAIL_FROM` and `STT_CLOUD_SESSION_KEY_OP_REF` in `local.env` (see `local.env.example`), then run `zsh install/deploy-cloud.sh`. Run it again after code changes; data changes need no redeploy.
+
 ## Moving to a new Mac
 
 Copy `data/`, `local.env` and `~/Library/Application Support/screentime-tracker/tracker.db`, then run the setup steps 2 to 4.
 
 ## Privacy
 
-Everything you browse ends up in `tracker.db` and `data/`. Both are git-ignored and stay on your Mac. The extension only talks to `127.0.0.1`.
+Everything you browse ends up in `tracker.db` and `data/`. Both are git-ignored and stay on your Mac (plus your own private R2 bucket if you set it up). The extension only talks to `127.0.0.1`.
+The AI-app text snapshots are never exported to Parquet or R2. If you turn on AI entries, a summary of each day (apps, titles, URLs without query strings and short excerpts of those snapshots) is sent to the LLM provider you configure.
 
 ## License
 

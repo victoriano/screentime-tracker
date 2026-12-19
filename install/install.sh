@@ -38,7 +38,7 @@ cat > "$PLIST" <<EOF
   <key>StandardOutPath</key><string>$LOGDIR/agent.log</string>
 </dict></plist>
 EOF
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null && sleep 2 || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo "Installed. Grant Accessibility to ScreenTimeTracker in System Settings > Privacy & Security > Accessibility,"
 echo "then: launchctl kickstart -k gui/$(id -u)/$LABEL"

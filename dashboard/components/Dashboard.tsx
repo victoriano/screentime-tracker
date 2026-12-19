@@ -1,30 +1,30 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import {
-  Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Bar, BarChart, CartesianGrid, ComposedChart, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
+import { CLOUD } from "@/lib/client";
+import { catColor, fmtH, pulseColor, SCORE, SCORES, scoreOf, type Score } from "@/lib/semantics";
+import { AXIS, Dot, GRID, Kpi, Loading, MacIcon, PageHead, Panel, PhoneIcon, ScoreLegend, Seg, TOOLTIP } from "./ui";
+import { DEVICE_COLOR, DEVICE_LABEL, useDevice } from "@/lib/device";
+import PhonePanels from "./PhonePanels";
 
 type Row = Record<string, number | string | null>;
 type Stats = {
   summary: Row; daily: Row[]; categories: Row[]; top: Row[]; heatmap: Row[];
-  yearly: Row[]; monthly: Row[]; range: Row; search: Row[];
+  yearly: Row[]; monthly: Row[]; range: Row; search: Row[]; devices: Row[];
 };
 
-const PROD = [
-  { key: "very_productive", label: "Muy productivo", color: "#0055c4" },
-  { key: "productive", label: "Productivo", color: "#3e8fe8" },
-  { key: "neutral", label: "Neutral", color: "#b7b7b7" },
-  { key: "distracting", label: "Distrae", color: "#e8705e" },
-  { key: "very_distracting", label: "Distrae mucho", color: "#d61800" },
-];
-const PALETTE = ["#0055c4", "#3e8fe8", "#7c5cff", "#00a389", "#f2a900", "#e8705e", "#d61800", "#8d6e63", "#607d8b", "#9c27b0", "#b7b7b7", "#2e7d32", "#ff7043"];
 const DOW = ["", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const MONTHS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 
-function prodColor(p: number) {
-  return p >= 1.5 ? PROD[0].color : p >= 0.5 ? PROD[1].color : p > -0.5 ? PROD[2].color : p > -1.5 ? PROD[3].color : PROD[4].color;
-}
+const weekStart = (d: string) => {
+  const t = new Date(`${d}T12:00:00`);
+  t.setDate(t.getDate() - ((t.getDay() + 6) % 7));
+  return t.toLocaleDateString("sv-SE");
+};
 
 export default function Dashboard() {
   const thisYear = new Date().getFullYear();
@@ -35,13 +35,17 @@ export default function Dashboard() {
   const [qApplied, setQApplied] = useState("");
   const [data, setData] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
+  const router = useRouter();
+  const [dev] = useDevice();
+  const [colorBy, setColorBy] = useState<"score" | "dev">("score");
 
   useEffect(() => {
     let alive = true;
-    const u = new URLSearchParams({ from, to, q: qApplied });
-    fetch(`/api/stats?${u}`).then((r) => r.json()).then((d) => { if (alive) { setData(d); setLoading(false); } });
+    const u = new URLSearchParams({ from, to, q: qApplied, dev });
+    (CLOUD ? import("@/lib/cloud").then((m) => m.cloudStats(u) as Promise<Stats>) : fetch(`/api/stats?${u}`).then((r) => r.json()))
+      .then((d) => { if (alive) { setData(d); setLoading(false); } });
     return () => { alive = false; };
-  }, [from, to, qApplied]);
+  }, [from, to, qApplied, dev]);
 
   const years = useMemo(() => (data?.yearly ?? []).map((y) => Number(y.year)), [data]);
 
@@ -50,12 +54,73 @@ export default function Dashboard() {
     setLoading(true);
     setPreset(p);
     if (p === "all") { setFrom("2000-01-01"); setTo("2100-01-01"); return; }
-    if (p === "30d") {
-      const d = new Date(Date.now() - 30 * 864e5);
-      setFrom(d.toISOString().slice(0, 10)); setTo("2100-01-01"); return;
+    if (p === "30d" || p === "90d") {
+      const d = new Date(Date.now() - (p === "30d" ? 30 : 90) * 864e5);
+      setFrom(d.toLocaleDateString("sv-SE")); setTo("2100-01-01"); return;
     }
     setFrom(`${p}-01-01`); setTo(`${Number(p) + 1}-01-01`);
   }
+
+  // Daily (or weekly, for long ranges) hours stacked by semantic score.
+  const daily = useMemo(() => {
+    const rows = data?.daily ?? [];
+    const days = new Set(rows.map((r) => String(r.day)));
+    const weekly = days.size > 200;
+    const m = new Map<string, Record<string, number | string>>();
+    for (const r of rows) {
+      const k = weekly ? weekStart(String(r.day)) : String(r.day);
+      const o = m.get(k) ?? { day: k, ...Object.fromEntries(SCORES.map((s) => [`s${s}`, 0])) };
+      const s = scoreOf(String(r.category), null);
+      o[`s${s}`] = Number(o[`s${s}`]) + Number(r.hours);
+      m.set(k, o);
+    }
+    if (weekly) for (const o of m.values()) for (const s of SCORES) o[`s${s}`] = Number(o[`s${s}`]) / 7;
+    for (const o of m.values()) for (const s of SCORES) o[`s${s}`] = Math.round(Number(o[`s${s}`]) * 100) / 100;
+    const dm = new Map<string, { day: string; mac: number; iphone: number }>();
+    for (const r of data?.devices ?? []) {
+      const k = weekly ? weekStart(String(r.day)) : String(r.day);
+      const o = dm.get(k) ?? { day: k, mac: 0, iphone: 0 };
+      o[r.dev === "iphone" ? "iphone" : "mac"] += Number(r.hours) / (weekly ? 7 : 1);
+      dm.set(k, o);
+    }
+    const devRows = [...dm.values()].map((o) => ({ ...o, mac: Math.round(o.mac * 100) / 100, iphone: Math.round(o.iphone * 100) / 100 }));
+    return { rows: [...m.values()], devRows, weekly };
+  }, [data]);
+
+  // Mac vs iPhone: total hours, days with data and hours per day of each device, plus a daily series.
+  const devs = useMemo(() => {
+    const rows = data?.devices ?? [];
+    const tot = { mac: { h: 0, days: new Set<string>() }, iphone: { h: 0, days: new Set<string>() } };
+    const byDay = new Map<string, { day: string; mac: number; iphone: number }>();
+    for (const r of rows) {
+      const d = r.dev === "iphone" ? "iphone" : "mac";
+      tot[d].h += Number(r.hours); tot[d].days.add(String(r.day));
+      const o = byDay.get(String(r.day)) ?? { day: String(r.day), mac: 0, iphone: 0 };
+      o[d] = Math.round((o[d] + Number(r.hours)) * 100) / 100;
+      byDay.set(String(r.day), o);
+    }
+    // Share of an average day: each device's hours per day over its own days with data (iPhone data is recent only).
+    const pdMac = tot.mac.h / Math.max(1, tot.mac.days.size), pdPhone = tot.iphone.h / Math.max(1, tot.iphone.days.size);
+    const sum = pdMac + pdPhone || 1;
+    const both = [...byDay.values()].filter((o) => o.mac > 0 && o.iphone > 0).length;
+    return {
+      mac: { h: tot.mac.h, perDay: pdMac, share: pdMac / sum, days: tot.mac.days.size },
+      iphone: { h: tot.iphone.h, perDay: pdPhone, share: pdPhone / sum, days: tot.iphone.days.size, since: [...tot.iphone.days].sort()[0] },
+      rows: [...byDay.values()], both,
+    };
+  }, [data]);
+
+  const cats = useMemo(() => {
+    const rows = (data?.categories ?? []).map((r) => ({
+      category: String(r.category), hours: Number(r.hours), pd: Number(r.per_day ?? 0),
+      score: scoreOf(String(r.category), r.productivity == null ? null : Number(r.productivity)),
+      color: catColor(String(r.category), r.productivity == null ? null : Number(r.productivity)),
+    }));
+    // Shares use hours of an average day (per device, then added), so a device with few days weighs what it really weighs.
+    const total = rows.reduce((a, r) => a + r.pd, 0) || 1;
+    const share = (t: (s: Score) => boolean) => rows.filter((r) => t(r.score)).reduce((a, r) => a + r.pd, 0) / total;
+    return { rows, total, good: share((s) => s > 0), neutral: share((s) => s === 0), bad: share((s) => s < 0) };
+  }, [data]);
 
   const yoy = useMemo(() => {
     const rows: Row[] = MONTHS.map((m) => ({ month: m }));
@@ -70,168 +135,225 @@ export default function Dashboard() {
     return { m, max };
   }, [data]);
 
+  const label = preset === "all" ? "Todo el histórico" : preset === "30d" ? "Últimos 30 días" : preset === "90d" ? "Últimos 90 días" : `Año ${preset}`;
+  const pulse = Number(data?.summary?.pulse ?? 0);
+
   return (
-    <main className="min-h-screen bg-base-200 p-6">
-      <div className="mx-auto max-w-7xl space-y-6">
-        <header className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold">Mi tiempo frente al ordenador</h1>
-            <p className="text-sm opacity-70">
-              Datos de {data?.range?.first ?? "…"} a {data?.range?.last ?? "…"} · RescueTime + tracker local · todo en este Mac
-            </p>
+    <>
+      <PageHead kicker={`Resumen · ${DEVICE_LABEL[dev]}`} title={label}
+        sub={`${data?.range?.first ?? "…"} → ${data?.range?.last ?? "…"} · ${dev === "mac" ? "RescueTime + tracker local" : dev === "iphone" ? "iPhone vía iCloud" : "Mac (RescueTime + tracker local) + iPhone (iCloud)"}`}>
+        <Seg value={preset} onChange={choose} options={[
+          { value: "30d", label: "30D" }, { value: "90d", label: "90D" },
+          ...years.slice(-4).map((y) => ({ value: String(y), label: String(y) })), { value: "all", label: "TODO" },
+        ]} />
+        <select className="select select-xs num w-24 border-base-300 bg-base-200" value={years.includes(Number(preset)) ? preset : ""}
+          onChange={(e) => choose(e.target.value)}>
+          <option value="">Año…</option>
+          {years.map((y) => <option key={y} value={y}>{y}</option>)}
+        </select>
+      </PageHead>
+
+      {loading && <Loading />}
+
+      {data && (
+        <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
+          <div className="grid grid-cols-2 gap-px border border-base-300 bg-base-300 sm:grid-cols-3 lg:grid-cols-6">
+            {[
+              <Kpi key="h" label="Horas" value={Math.round(Number(data.summary.hours ?? 0)).toLocaleString("es-ES")} unit="h" />,
+              <Kpi key="d" label="Días con datos" value={data.summary.days}
+                hint={dev === "all" && data.summary.phone_days ? `Mac ${data.summary.mac_days ?? 0} · iPhone ${data.summary.phone_days}` : undefined} />,
+              <Kpi key="m" label="Media / día" value={fmtH(Number(data.summary.per_day ?? 0))}
+                hint={dev === "all" && devs.iphone.h > 0 ? `Mac ${fmtH(devs.mac.perDay)} + iPhone ${fmtH(devs.iphone.perDay)}` : undefined} />,
+              <Kpi key="p" label="Pulse" value={data.summary.pulse ?? "–"} unit="/100" tone={pulseColor(pulse)} />,
+              <Kpi key="g" label="Productivo" value={Math.round(cats.good * 100)} unit="%" tone={SCORE[2].color}
+                hint={`${fmtH(cats.good * cats.total)} / día`} />,
+              <Kpi key="b" label="Distracción" value={Math.round(cats.bad * 100)} unit="%" tone={SCORE[-2].color}
+                hint={`${fmtH(cats.bad * cats.total)} / día`} />,
+            ].map((k, i) => <div key={i} className="bg-base-100">{k}</div>)}
           </div>
-          <div className="join">
-            {["30d", ...years.slice(-5).map(String), "all"].map((p) => (
-              <button key={p} className={`btn join-item btn-sm ${preset === p ? "btn-primary" : ""}`} onClick={() => choose(p)}>
-                {p === "30d" ? "30 días" : p === "all" ? "Todo" : p}
-              </button>
-            ))}
-            <select className="select select-sm join-item" value={years.includes(Number(preset)) ? preset : ""}
-              onChange={(e) => choose(e.target.value)}>
-              <option value="">Año…</option>
-              {years.map((y) => <option key={y} value={y}>{y}</option>)}
-            </select>
-          </div>
-        </header>
 
-        {loading && <progress className="progress progress-primary w-full" />}
+          {dev === "all" && devs.iphone.h > 0 && (
+            <section className="border border-base-300 bg-base-100 px-3 py-2.5">
+              <div className="flex h-2.5 w-full overflow-hidden">
+                <div style={{ width: `${devs.mac.share * 100}%`, background: DEVICE_COLOR.mac }} />
+                <div style={{ width: `${devs.iphone.share * 100}%`, background: DEVICE_COLOR.iphone }} />
+              </div>
+              <div className="num mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[12px]">
+                <span className="flex items-center gap-1.5 whitespace-nowrap" style={{ color: DEVICE_COLOR.mac }}><MacIcon />
+                  <span className="text-white">Mac</span> {fmtH(devs.mac.perDay)}/día · {Math.round(devs.mac.share * 100)}%
+                  <span className="text-[#8f99a8]">· {Math.round(devs.mac.h).toLocaleString("es-ES")}h en {devs.mac.days} días</span></span>
+                <span className="flex items-center gap-1.5 whitespace-nowrap" style={{ color: DEVICE_COLOR.iphone }}><PhoneIcon />
+                  <span className="text-white">iPhone</span> {fmtH(devs.iphone.perDay)}/día · {Math.round(devs.iphone.share * 100)}%
+                  <span className="text-[#8f99a8]">· {Math.round(devs.iphone.h).toLocaleString("es-ES")}h en {devs.iphone.days} días<span className="hidden sm:inline"> (desde {devs.iphone.since})</span></span></span>
+              </div>
+            </section>
+          )}
 
-        {data && (
-          <>
-            <div className="stats w-full bg-base-100 shadow">
-              <div className="stat"><div className="stat-title">Horas</div><div className="stat-value">{data.summary.hours ?? 0}</div></div>
-              <div className="stat"><div className="stat-title">Días con datos</div><div className="stat-value">{data.summary.days}</div></div>
-              <div className="stat"><div className="stat-title">Media por día</div><div className="stat-value">{data.summary.per_day ?? 0} h</div></div>
-              <div className="stat"><div className="stat-title">Productivity pulse</div><div className="stat-value text-primary">{data.summary.pulse ?? "–"}</div></div>
-            </div>
+          <Panel title={daily.weekly ? "Horas por día · media semanal" : "Horas por día"}
+            right={<div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+              {dev === "all" && <Seg value={colorBy} onChange={setColorBy} options={[{ value: "score", label: "PULSE" }, { value: "dev", label: "EQUIPO" }]} />}
+              {colorBy === "dev" && dev === "all"
+                ? <span className="label-xs flex gap-3"><span className="flex items-center gap-1.5"><Dot color={DEVICE_COLOR.mac} />Mac</span><span className="flex items-center gap-1.5"><Dot color={DEVICE_COLOR.iphone} />iPhone</span></span>
+                : <ScoreLegend />}
+            </div>}>
+            <ResponsiveContainer width="100%" height={240}>
+              <BarChart data={colorBy === "dev" && dev === "all" ? daily.devRows : daily.rows} className="cursor-pointer" barCategoryGap={1}
+                onClick={(e) => { const d = (e as { activeLabel?: string } | null)?.activeLabel; if (d) router.push(`/day?date=${d}`); }}>
+                <CartesianGrid {...GRID} />
+                <XAxis dataKey="day" minTickGap={40} {...AXIS} />
+                <YAxis unit="h" width={36} {...AXIS} />
+                <Tooltip {...TOOLTIP} formatter={(v) => fmtH(Number(v))} />
+                {colorBy === "dev" && dev === "all"
+                  ? (["mac", "iphone"] as const).map((d) => <Bar key={d} dataKey={d} name={DEVICE_LABEL[d]} stackId="a" fill={DEVICE_COLOR[d]} isAnimationActive={false} />)
+                  : [...SCORES].reverse().map((s) => (
+                    <Bar key={s} dataKey={`s${s}`} name={SCORE[s].label} stackId="a" fill={SCORE[s].color} isAnimationActive={false} />
+                  ))}
+              </BarChart>
+            </ResponsiveContainer>
+            <p className="label-xs mt-1">Clic en una barra para abrir ese día</p>
+          </Panel>
 
-            <section className="card bg-base-100 shadow"><div className="card-body">
-              <h2 className="card-title">Horas por día y productividad</h2>
-              <ResponsiveContainer width="100%" height={280}>
-                <BarChart data={data.daily}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                  <XAxis dataKey="day" minTickGap={30} fontSize={11} />
-                  <YAxis fontSize={11} unit="h" />
-                  <Tooltip />
-                  <Legend />
-                  {[...PROD].reverse().map((p) => <Bar key={p.key} dataKey={p.key} name={p.label} stackId="a" fill={p.color} />)}
-                </BarChart>
-              </ResponsiveContainer>
-            </div></section>
+          <div className="grid gap-4 lg:grid-cols-5">
+            <Panel title="Categorías" className="lg:col-span-3" right={dev === "all" ? <span className="label-xs">% de un día medio</span> : undefined}>
+              <div className="mb-3 flex h-2.5 w-full overflow-hidden">
+                <div style={{ width: `${cats.good * 100}%`, background: SCORE[2].color }} />
+                <div style={{ width: `${cats.neutral * 100}%`, background: SCORE[0].color }} />
+                <div style={{ width: `${cats.bad * 100}%`, background: SCORE[-2].color }} />
+              </div>
+              <div className="space-y-1">
+                {cats.rows.map((c) => (
+                  <div key={c.category} className="grid grid-cols-[minmax(0,9rem)_1fr_auto] items-center gap-2 sm:grid-cols-[13rem_1fr_7rem]">
+                    <span className="flex min-w-0 items-center gap-2"><Dot color={c.color} />
+                      <span className="truncate text-[12px]">{c.category}</span></span>
+                    <div className="h-3 bg-base-200">
+                      <div className="h-full" style={{ width: `${(100 * c.pd) / (Math.max(...cats.rows.map((x) => x.pd)) || 1)}%`, background: c.color, opacity: 0.85 }} />
+                    </div>
+                    <span className="num text-right text-[11px] text-[#abb3bf]">
+                      {Math.round(c.hours).toLocaleString("es-ES")}h <span className="text-[#5f6b7c]">{Math.round((100 * c.pd) / cats.total)}%</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Panel>
 
-            <div className="grid gap-6 lg:grid-cols-2">
-              <section className="card bg-base-100 shadow"><div className="card-body">
-                <h2 className="card-title">Categorías</h2>
-                <ResponsiveContainer width="100%" height={300}>
-                  <PieChart>
-                    <Pie data={data.categories} dataKey="hours" nameKey="category" innerRadius={60} outerRadius={110} paddingAngle={1}>
-                      {data.categories.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-                    </Pie>
-                    <Tooltip /><Legend layout="vertical" align="right" verticalAlign="middle" />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div></section>
-
-              <section className="card bg-base-100 shadow"><div className="card-body">
-                <h2 className="card-title">Hora del día × día de la semana</h2>
-                <p className="text-xs opacity-60">Minutos medios por hora (más oscuro = más uso)</p>
-                <div className="overflow-x-auto">
-                  <table className="text-[10px]">
-                    <thead><tr><th />{Array.from({ length: 24 }, (_, h) => <th key={h} className="px-0.5 font-normal">{h}</th>)}</tr></thead>
-                    <tbody>
-                      {[1, 2, 3, 4, 5, 6, 7].map((d) => (
-                        <tr key={d}><td className="pr-1">{DOW[d]}</td>
-                          {Array.from({ length: 24 }, (_, h) => {
-                            const r = heat.m.get(`${d}-${h}`);
-                            const v = r ? Number(r.minutes) : 0;
-                            return <td key={h} title={`${DOW[d]} ${h}:00 · ${v} min · pulse ${r?.pulse ?? "–"}`}
-                              style={{ background: `rgba(0,85,196,${v / heat.max})` }} className="h-6 w-6 rounded-sm" />;
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div></section>
-            </div>
-
-            <section className="card bg-base-100 shadow"><div className="card-body">
-              <h2 className="card-title">Apps y webs más usadas</h2>
+            <Panel title="Hora × día de la semana" className="lg:col-span-2"
+              right={<span className="label-xs">color = pulse · intensidad = uso</span>}>
               <div className="overflow-x-auto">
-                <table className="table table-sm">
-                  <thead><tr><th>#</th><th>Actividad</th><th>Categoría</th><th className="text-right">Horas</th><th /></tr></thead>
+                <div className="grid min-w-[300px] grid-cols-[2rem_repeat(24,minmax(0,1fr))] gap-px">
+                  <span />
+                  {Array.from({ length: 24 }, (_, h) => <span key={h} className="num text-center text-[8px] text-[#5f6b7c]">{h % 3 === 0 ? h : ""}</span>)}
+                  {[1, 2, 3, 4, 5, 6, 7].map((d) => [
+                    <span key={`l${d}`} className="label-xs !text-[9px] leading-5">{DOW[d]}</span>,
+                    ...Array.from({ length: 24 }, (_, h) => {
+                      const r = heat.m.get(`${d}-${h}`);
+                      const v = r ? Number(r.minutes) : 0;
+                      return <span key={`${d}-${h}`} title={`${DOW[d]} ${h}:00 · ${v} min · pulse ${r?.pulse ?? "–"}`}
+                        className="h-5 bg-base-200" style={v ? { background: pulseColor(Number(r?.pulse ?? 50)), opacity: 0.15 + (0.85 * v) / heat.max } : undefined} />;
+                    }),
+                  ])}
+                </div>
+              </div>
+            </Panel>
+          </div>
+
+          {dev !== "mac" && <PhonePanels from={from} to={to} />}
+
+          <Panel title="Apps y webs más usadas" bodyClass="p-0">
+            <div className="max-h-[420px] overflow-auto">
+              <table className="w-full text-[12px]">
+                <thead className="sticky top-0 bg-base-100">
+                  <tr className="label-xs text-left">
+                    <th className="w-8 px-3 py-1.5 font-normal">#</th><th className="py-1.5 font-normal">Actividad</th>
+                    <th className="hidden py-1.5 font-normal sm:table-cell">Categoría</th>
+                    <th className="px-3 py-1.5 text-right font-normal">Horas</th><th className="hidden w-1/4 pr-3 md:table-cell" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.top.map((r, i) => {
+                    const max = Number(data.top[0]?.hours) || 1;
+                    const color = catColor(String(r.category), Number(r.productivity));
+                    return (
+                      <tr key={String(r.activity)} className="border-t border-[#2f343c] hover:bg-[#252a31]">
+                        <td className="num px-3 py-1 text-[#5f6b7c]">{String(i + 1).padStart(2, "0")}</td>
+                        <td className="max-w-[12rem] truncate py-1 font-medium text-white sm:max-w-none">
+                          <span className="mr-2 inline-block h-2 w-2 sm:hidden" style={{ background: color }} />{r.activity}
+                          {dev === "all" && (
+                            <span className="ml-2 inline-flex translate-y-0.5 gap-0.5 text-[#5f6b7c]" title={`Mac ${Math.round(Number(r.hours) - Number(r.phone ?? 0))}h · iPhone ${Math.round(Number(r.phone ?? 0))}h`}>
+                              {Number(r.hours) - Number(r.phone ?? 0) >= 0.05 && <span style={{ color: DEVICE_COLOR.mac }}><MacIcon size={11} /></span>}
+                              {Number(r.phone ?? 0) > 0 && <span style={{ color: DEVICE_COLOR.iphone }}><PhoneIcon size={11} /></span>}
+                            </span>
+                          )}
+                        </td>
+                        <td className="hidden py-1 sm:table-cell"><span className="flex items-center gap-1.5 text-[#abb3bf]"><Dot color={color} size={7} />{r.category}</span></td>
+                        <td className="num px-3 py-1 text-right">{Math.round(Number(r.hours)).toLocaleString("es-ES")}</td>
+                        <td className="hidden pr-3 md:table-cell"><div className="h-1.5" style={{ width: `${(100 * Number(r.hours)) / max}%`, background: color }} /></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Panel title="Año a año · horas por mes">
+              <ResponsiveContainer width="100%" height={240}>
+                <LineChart data={yoy}>
+                  <CartesianGrid {...GRID} />
+                  <XAxis dataKey="month" {...AXIS} /><YAxis unit="h" width={40} {...AXIS} />
+                  <Tooltip {...TOOLTIP} />
+                  {years.map((y, i) => {
+                    const last = y === years[years.length - 1], prev = y === years[years.length - 2];
+                    return <Line key={y} dataKey={String(y)} dot={false} isAnimationActive={false}
+                      strokeWidth={last ? 2.5 : prev ? 1.75 : 1}
+                      stroke={last ? "#4c90f0" : prev ? "#ec9a3c" : `rgba(143,153,168,${0.15 + (0.45 * i) / Math.max(1, years.length)})`} />;
+                  })}
+                </LineChart>
+              </ResponsiveContainer>
+              <div className="label-xs mt-1 flex gap-3">
+                <span className="flex items-center gap-1.5"><Dot color="#4c90f0" />{years.at(-1)}</span>
+                <span className="flex items-center gap-1.5"><Dot color="#ec9a3c" />{years.at(-2)}</span>
+                <span className="flex items-center gap-1.5"><Dot color="#5f6b7c" />años anteriores</span>
+              </div>
+            </Panel>
+
+            <Panel title="Por año · horas y pulse">
+              <ResponsiveContainer width="100%" height={240}>
+                <ComposedChart data={data.yearly}>
+                  <CartesianGrid {...GRID} />
+                  <XAxis dataKey="year" {...AXIS} />
+                  <YAxis yAxisId="h" unit="h" width={44} {...AXIS} />
+                  <YAxis yAxisId="p" orientation="right" domain={[0, 100]} width={28} {...AXIS} />
+                  <Tooltip {...TOOLTIP} />
+                  <Bar yAxisId="h" dataKey="hours" name="Horas" fill="#2d72d2" isAnimationActive={false} />
+                  <Line yAxisId="p" dataKey="pulse" name="Pulse" stroke="#32a467" strokeWidth={2} dot={{ r: 2, fill: "#32a467" }} isAnimationActive={false} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </Panel>
+          </div>
+
+          <Panel title="Buscar en títulos y webs">
+            <form className="flex max-w-xl" onSubmit={(e) => { e.preventDefault(); setLoading(true); setQApplied(q); }}>
+              <input className="input input-sm flex-1 border-base-300 bg-base-200" placeholder="github, figma, youtube…" value={q} onChange={(e) => setQ(e.target.value)} />
+              <button className="btn btn-sm btn-primary">Buscar</button>
+            </form>
+            {data.search.length > 0 && (
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-[12px]">
+                  <thead><tr className="label-xs text-left"><th className="py-1 font-normal">Actividad</th><th className="font-normal">Documento / título</th>
+                    <th className="text-right font-normal">Horas</th><th className="hidden pl-3 font-normal sm:table-cell">Desde</th><th className="hidden pl-3 font-normal sm:table-cell">Hasta</th></tr></thead>
                   <tbody>
-                    {data.top.map((r, i) => {
-                      const max = Number(data.top[0]?.hours) || 1;
-                      return (
-                        <tr key={String(r.activity)}>
-                          <td>{i + 1}</td>
-                          <td className="font-medium">{r.activity}</td>
-                          <td className="opacity-70">{r.category}</td>
-                          <td className="text-right">{r.hours}</td>
-                          <td className="w-1/3"><div className="h-2 rounded" style={{ width: `${(100 * Number(r.hours)) / max}%`, background: prodColor(Number(r.productivity)) }} /></td>
-                        </tr>
-                      );
-                    })}
+                    {data.search.map((r, i) => (
+                      <tr key={i} className="border-t border-[#2f343c]"><td className="py-1 pr-3">{r.activity}</td><td className="max-w-xs truncate text-[#abb3bf] sm:max-w-xl">{r.document}</td>
+                        <td className="num text-right">{r.hours}</td><td className="num hidden pl-3 text-[#8f99a8] sm:table-cell">{r.first}</td><td className="num hidden pl-3 text-[#8f99a8] sm:table-cell">{r.last}</td></tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
-            </div></section>
-
-            <div className="grid gap-6 lg:grid-cols-2">
-              <section className="card bg-base-100 shadow"><div className="card-body">
-                <h2 className="card-title">Año a año: horas por mes</h2>
-                <ResponsiveContainer width="100%" height={300}>
-                  <LineChart data={yoy}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis dataKey="month" fontSize={11} /><YAxis fontSize={11} unit="h" /><Tooltip /><Legend />
-                    {years.map((y, i) => (
-                      <Line key={y} dataKey={String(y)} dot={false} strokeWidth={y === thisYear ? 3 : 1.5}
-                        stroke={PALETTE[i % PALETTE.length]} />
-                    ))}
-                  </LineChart>
-                </ResponsiveContainer>
-              </div></section>
-
-              <section className="card bg-base-100 shadow"><div className="card-body">
-                <h2 className="card-title">Por año: horas y pulse</h2>
-                <ResponsiveContainer width="100%" height={300}>
-                  <BarChart data={data.yearly}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis dataKey="year" fontSize={11} />
-                    <YAxis yAxisId="h" fontSize={11} unit="h" />
-                    <YAxis yAxisId="p" orientation="right" domain={[0, 100]} fontSize={11} />
-                    <Tooltip /><Legend />
-                    <Bar yAxisId="h" dataKey="hours" name="Horas" fill="#3e8fe8" />
-                    <Bar yAxisId="p" dataKey="pulse" name="Pulse" fill="#00a389" />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div></section>
-            </div>
-
-            <section className="card bg-base-100 shadow"><div className="card-body">
-              <h2 className="card-title">Buscar en títulos y webs</h2>
-              <form className="join" onSubmit={(e) => { e.preventDefault(); setLoading(true); setQApplied(q); }}>
-                <input className="input input-sm join-item w-80" placeholder="ej. github, figma, youtube…" value={q} onChange={(e) => setQ(e.target.value)} />
-                <button className="btn btn-sm btn-primary join-item">Buscar</button>
-              </form>
-              {data.search.length > 0 && (
-                <div className="overflow-x-auto">
-                  <table className="table table-sm">
-                    <thead><tr><th>Actividad</th><th>Documento / título</th><th className="text-right">Horas</th><th>Desde</th><th>Hasta</th></tr></thead>
-                    <tbody>
-                      {data.search.map((r, i) => (
-                        <tr key={i}><td>{r.activity}</td><td className="max-w-xl truncate">{r.document}</td>
-                          <td className="text-right">{r.hours}</td><td>{r.first}</td><td>{r.last}</td></tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div></section>
-          </>
-        )}
-      </div>
-    </main>
+            )}
+          </Panel>
+        </div>
+      )}
+    </>
   );
 }

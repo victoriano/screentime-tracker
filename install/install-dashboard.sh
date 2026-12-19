@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Optional: keep the dashboard always running on http://localhost:3917
 # and rebuild data/parquet every night (04:00) and at login, then upload it to Cloudflare R2.
+# If an LLM is configured in local.env (LLM_API_KEY or LLM_OP_REF), also write AI time entries every hour.
 set -euo pipefail
 ROOT=${0:A:h:h}
 [[ -f "$ROOT/local.env" ]] && source "$ROOT/local.env"
@@ -25,7 +26,7 @@ write_plist() { # label, program args (xml), extra keys (xml)
   $3
 </dict></plist>
 EOF
-  launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || true
+  launchctl bootout "gui/$(id -u)/$1" 2>/dev/null && sleep 2 || true
   launchctl bootstrap "gui/$(id -u)" "$LA/$1.plist"
 }
 
@@ -36,5 +37,12 @@ write_plist "$PREFIX-dashboard" \
 write_plist "$PREFIX-rebuild" \
   "<string>/bin/zsh</string><string>-c</string><string>cd '$ROOT' &amp;&amp; uv run scripts/build_db.py &amp;&amp; uv run scripts/sync_r2.py</string>" \
   "<key>RunAtLoad</key><true/><key>StartCalendarInterval</key><dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>0</integer></dict>"
+
+if [[ -n "${LLM_API_KEY:-}${LLM_OP_REF:-}" ]]; then
+  write_plist "$PREFIX-entries" \
+    "<string>/bin/zsh</string><string>-c</string><string>cd '$ROOT' &amp;&amp; uv run scripts/entries.py</string>" \
+    "<key>StartInterval</key><integer>3600</integer>"
+  echo "AI time entries: every hour (data/entries/)"
+fi
 
 echo "Dashboard: http://localhost:3917 (rebuilds nightly at 04:00)"

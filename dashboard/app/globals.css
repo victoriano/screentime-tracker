@@ -1,9 +1,73 @@
 @import "tailwindcss";
 @plugin "daisyui" {
-  themes: light --default, dark --prefersdark;
+  themes: false;
+}
+
+/* Dense, dark "ops console" look (Blueprint-like palette, square corners, no shadows). */
+@plugin "daisyui/theme" {
+  name: "ops";
+  default: true;
+  prefersdark: true;
+  color-scheme: dark;
+  --color-base-100: #1c2127;
+  --color-base-200: #111418;
+  --color-base-300: #383e47;
+  --color-base-content: #e5e8eb;
+  --color-primary: #2d72d2;
+  --color-primary-content: #ffffff;
+  --color-secondary: #404854;
+  --color-secondary-content: #e5e8eb;
+  --color-accent: #00a396;
+  --color-accent-content: #ffffff;
+  --color-neutral: #252a31;
+  --color-neutral-content: #c5cbd3;
+  --color-info: #4c90f0;
+  --color-info-content: #111418;
+  --color-success: #32a467;
+  --color-success-content: #111418;
+  --color-warning: #ec9a3c;
+  --color-warning-content: #111418;
+  --color-error: #cd4246;
+  --color-error-content: #ffffff;
+  --radius-selector: 0.125rem;
+  --radius-field: 0.125rem;
+  --radius-box: 0.125rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
 }
 
 @theme inline {
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background-color: #111418;
+  background-image: radial-gradient(#1f242b 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Small uppercase panel / field labels */
+.label-xs {
+  font-family: var(--font-geist-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #8f99a8;
+}
+.num {
+  font-family: var(--font-geist-mono);
+  font-variant-numeric: tabular-nums;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.recharts-wrapper *:focus {
+  outline: none;
 }
