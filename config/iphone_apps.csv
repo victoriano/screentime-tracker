@@ -1,0 +1,181 @@
+bundle_id,name,category,productivity,kind
+com.openai.chat,ChatGPT,AI Assistants,1,app
+com.anthropic.claude,Claude,AI Assistants,1,app
+ai.x.GrokApp,Grok,AI Assistants,1,app
+co.anysphere.sand,Grok Bot,AI Assistants,1,app
+com.facebook.hatch,Muse,AI Assistants,1,app
+com.sesameai.sesame.stable,Sesame,AI Assistants,1,app
+run.openbot.mobile,OpenBot,AI Assistants,1,app
+com.perkfinance.Cobee,Cobee,Business,1,app
+com.google.Docs,Google Docs,Business,1,app
+com.google.Drive,Google Drive,Business,1,app
+com.google.Sheets,Google Sheets,Business,1,app
+com.hubspot.CRMAppRelease,HubSpot,Business,1,app
+com.apple.mobilenotes,Notas,Business,1,app
+notion.id,Notion,Business,1,app
+com.apple.reminders,Recordatorios,Business,1,app
+com.todoist.ios,Todoist,Business,1,app
+com.apple.mobilecal,Calendario,Communication & Scheduling,0,app
+com.flexibits.fantastical2.iphone,Fantastical,Communication & Scheduling,0,app
+com.google.Gmail,Gmail,Communication & Scheduling,0,app
+com.apple.InCallService,Llamada,Communication & Scheduling,0,app
+com.apple.MobileSMS,Mensajes,Communication & Scheduling,0,app
+com.cron.calendar,Notion Calendar,Communication & Scheduling,0,app
+com.microsoft.Office.Outlook,Outlook,Communication & Scheduling,0,app
+com.tinyspeck.chatlyio,Slack,Communication & Scheduling,0,app
+com.microsoft.skype.teams,Teams,Communication & Scheduling,0,app
+ph.telegra.Telegraph,Telegram,Communication & Scheduling,0,app
+com.apple.mobilephone,Teléfono,Communication & Scheduling,0,app
+net.whatsapp.WhatsApp,WhatsApp,Communication & Scheduling,0,app
+com.figma.FigmaMirror,Figma,Design & Composition,2,app
+com.even.fjordiptv,Fjord IPTV,Entertainment,-2,app
+com.imdb.imdb,IMDb,Entertainment,-2,app
+com.victoriano.mitele,Mitele,Entertainment,-2,app
+com.netflix.Netflix,Netflix,Entertainment,-2,app
+com.stps.outplayer,Outplayer,Entertainment,-2,app
+au.com.shiftyjelly.podcasts,Pocket Casts,Entertainment,-2,app
+com.apple.podcasts,Podcasts,Entertainment,-2,app
+com.amazon.aiv.AIVApp,Prime Video,Entertainment,-2,app
+com.google.ios.youtube,YouTube,Entertainment,-2,app
+com.google.ios.youtubemusic,YouTube Music,Entertainment,-2,app
+com.calmdigest.ios,Calmdigest,Side Projects,2,app
+com.apple.iBooks,Libros,Reference & Learning,2,app
+com.digitas.solidstarts,Solid Starts,Reference & Learning,2,app
+com.amazon.AmazonUK,Amazon,Shopping,-1,app
+es.mobile.dia,Dia,Shopping,-1,app
+com.glovo.glovo,Glovo,Shopping,-1,app
+com.mgtdesign.HonestGreens,Honest Greens,Shopping,-1,app
+com.ingka.ikea.app,IKEA,Shopping,-1,app
+es.mercadona.tienda,Mercadona,Shopping,-1,app
+bottel.lab.smartq.prd.time2eat,Time2Eat,Shopping,-1,app
+com.secondhanding.WallaPop,Wallapop,Shopping,-1,app
+com.idealista.idealistaios,idealista,Shopping,-1,app
+xyz.blueskyweb.app,Bluesky,Social Networking,-2,app
+com.burbn.instagram,Instagram,Social Networking,-2,app
+com.linkedin.LinkedIn,LinkedIn,Social Networking,-2,app
+pinterest,Pinterest,Social Networking,-2,app
+com.reddit.Reddit,Reddit,Social Networking,-2,app
+com.burbn.barcelona,Threads,Social Networking,-2,app
+com.atebits.Tweetie2,X,Social Networking,-2,app
+com.nominao.native.dev,Nominao (dev),Software Development,2,app
+com.victoriano.photolulu,Photolulu,Software Development,2,app
+com.apple.TestFlight,TestFlight,Software Development,2,app
+com.1password.1password,1Password,Utilities,0,app
+com.iternio.abrpapp,ABRP,Utilities,0,app
+com.apple.Preferences,Ajustes,Utilities,0,app
+es.alsa.Alsa,Alsa,Utilities,0,app
+com.apple.AppStore,App Store,Utilities,0,app
+com.microsoft.azureauthenticator,Authenticator,Utilities,0,app
+com.tantsissa.AutoSleep,AutoSleep,Utilities,0,app
+com.bbva.BBVAMovil,BBVA,Utilities,0,app
+com.victoriano.babymeter.dev,BabyMeter,Utilities,0,app
+com.bancosabadell.sabloc,Banco Sabadell,Utilities,0,app
+com.emtmadrid.BiciMad,BiciMAD,Utilities,0,app
+com.boifun.smartlife,BoifunCam,Utilities,0,app
+com.brave.ios.browser,Brave,Utilities,0,app
+com.thenetfirm.mobile.wapicon.WapIcon,CaixaBank,Utilities,0,app
+com.apple.calculator,Calculadora,Utilities,0,app
+com.reincubate.ios.cam,Camo,,,system
+com.apple.Passbook,Cartera,Utilities,0,app
+com.apple.Home,Casa,Utilities,0,app
+azdev.citymapper,Citymapper,Utilities,0,app
+com.comelitgroup.friendhome,Comelit,Utilities,0,app
+com.apple.Passwords,Contraseñas,Utilities,0,app
+com.vorwerk.thermomixuniversal,Cookidoo,Utilities,0,app
+es.santander.criptocalculadora,Criptocalculadora,Utilities,0,app
+com.apple.camera,Cámara,Utilities,0,app
+com.enredats.electromaps,Electromaps,Utilities,0,app
+energy.octopus.electricjuice,Electroverse,Utilities,0,app
+com.apple.findmy,Encontrar,Utilities,0,app
+com.elgato.eve,Eve,Utilities,0,app
+com.qingniu.feelfit,Feelfit,Utilities,0,app
+com.apple.mobileslideshow,Fotos,Utilities,0,app
+com.gree.greeplus,GREE+,Utilities,0,app
+com.google.photos,Google Fotos,Utilities,0,app
+com.google.Chromecast,Google Home,Utilities,0,app
+com.google.Maps,Google Maps,Utilities,0,app
+dev.healthyapps.HealthyWidgets,Healthy Widgets,Utilities,0,app
+com.hevyapp.hevy,Hevy,Utilities,0,app
+anomaly.hex.mobile,Hex,Utilities,0,app
+io.robbie.HomeAssistant,Home Assistant,Utilities,0,app
+com.bshg.homeconnect,Home Connect,Utilities,0,app
+es.iberdrola.recargaverde,Iberdrola Recarga,Utilities,0,app
+com.taksee.taksee,Imbric,Utilities,0,app
+com.indexacapital.indexaapp,Indexa Capital,Utilities,0,app
+com.life360.safetymap,Life360,Utilities,0,app
+com.meross.Meross,Meross,Utilities,0,app
+com.scottjulian.naughtyapp,Nice,Utilities,0,app
+io.nuki.ios,Nuki,Utilities,0,app
+com.philips.lighting.hue2,Philips Hue,Utilities,0,app
+ch.protonmail.vpn,Proton VPN,Utilities,0,app
+com.cleargrass.app.Air,Qingping,Utilities,0,app
+eu.qonto.qonto,Qonto,Utilities,0,app
+local.quantifiedself.app,Quantified Self,Utilities,0,app
+com.renfeviajeros.ticket,Renfe,Utilities,0,app
+com.rescuetime.RescueTime,RescueTime,Utilities,0,app
+com.revolut.revolut,Revolut,Utilities,0,app
+com.roborock.smart,Roborock,Utilities,0,app
+com.apple.mobilesafari,Safari,Utilities,0,app
+com.apple.Health,Salud,Utilities,0,app
+com.isban.bancosantander.es.public,Santander,Utilities,0,app
+es.santander.empresas,Santander Empresas,Utilities,0,app
+io.tailscale.ipn.ios,Tailscale,Utilities,0,app
+org.madrid.ztav.tarjetaSanitariaVirtual,Tarjeta Sanitaria,Utilities,0,app
+com.teslamotors.TeslaApp,Tesla,Utilities,0,app
+com.apple.weather,Tiempo,Utilities,0,app
+com.apple.Translate,Traducir,Utilities,0,app
+com.ubercab.UberClient,Uber,Utilities,0,app
+com.apple.Bridge,Watch,Utilities,0,app
+com.waze.iphone,Waze,Utilities,0,app
+com.apple.webapp,Web app,Utilities,0,app
+com.windytv.ios,Windy,Utilities,0,app
+com.wispr.flowapp,Wispr Flow,Utilities,0,app
+com.xiaomi.mihome,Xiaomi Home,Utilities,0,app
+com.youneedabudget.evergreen.YNAB-Evergreen,YNAB,Utilities,0,app
+yuca.scanner,Yuka,Utilities,0,app
+com.zihengthedeveloper.Body,ohmybody,Utilities,0,app
+wtf.riedel.one-sec,one sec,Utilities,0,app
+/Users/victoriano/Applications/Home Assistant Matter Server.app/Contents/MacOS/applet,/Users/victoriano/Applications/Home Assistant Matter Server.app/Contents/MacOS/applet,,,mac
+ai.cognition.devin,ai.cognition.devin,,,mac
+com.apple.finder,com.apple.finder,,,mac
+com.apple.loginwindow,com.apple.loginwindow,,,mac
+com.apple.systempreferences,com.apple.systempreferences,,,mac
+com.google.Chrome.canary,com.google.Chrome.canary,,,mac
+dev.kdrag0n.MacVirt,dev.kdrag0n.MacVirt,,,mac
+com.apple.AuthKitUIService,AuthKitUIService,,,system
+com.apple.AuthenticationServicesUI,AuthenticationServicesUI,,,system
+com.apple.CoreServicesUIAgent,CoreServicesUIAgent,,,system
+com.apple.FollowUpUI,FollowUpUI,,,system
+com.apple.HeadphoneProxService,HeadphoneProxService,,,system
+com.apple.Home.HomeControlService,Home.HomeControlService,,,system
+com.apple.Home.HomeUIService,Home.HomeUIService,,,system
+com.apple.LocalAuthenticationUIService,LocalAuthenticationUIService,,,system
+com.apple.MediaRemoteUIService,MediaRemoteUIService,,,system
+com.apple.PCViewService,PCViewService,,,system
+com.apple.PassbookUIService,PassbookUIService,,,system
+com.apple.PosterBoard,PosterBoard,,,system
+com.apple.ScreenshotServicesService,ScreenshotServicesService,,,system
+com.apple.ServicesPaymentAngel,ServicesPaymentAngel,,,system
+com.apple.SetupAssistant,SetupAssistant,,,system
+com.apple.SharingViewService,SharingViewService,,,system
+com.apple.SleepLockScreen,SleepLockScreen,,,system
+com.apple.SystemProfiler,SystemProfiler,,,system
+com.apple.UserNotificationCenter,UserNotificationCenter,,,system
+com.apple.WebSheet,WebSheet,,,system
+com.apple.control-center,control-center,,,system
+com.apple.springboard.home-screen-open-folder,springboard.home-screen-open-folder,,,system
+com.apple.springboard.today-view,springboard.today-view,,,system
+com.apple.NanoCalendar,NanoCalendar,,,watch
+com.apple.carousel.clock,carousel.clock,,,watch
+com.apple.carousel.home-screen,carousel.home-screen,,,watch
+com.apple.carousel.launcher,carousel.launcher,,,watch
+com.granola.ios-prod.watchkitapp,com.granola.ios-prod.watchkitapp,,,watch
+com.gunthermarktl.stepapp.watchkitapp,com.gunthermarktl.stepapp.watchkitapp,,,watch
+com.hevyapp.hevy.watchkitapp,com.hevyapp.hevy.watchkitapp,,,watch
+com.omnara.app.watchkitapp,com.omnara.app.watchkitapp,,,watch
+com.supersethealth.superset.watchkitapp,com.supersethealth.superset.watchkitapp,,,watch
+com.teslamotors.TeslaApp.watchkitapp,com.teslamotors.TeslaApp.watchkitapp,,,watch
+com.victoriano.babymeter.dev.watchkitapp,com.victoriano.babymeter.dev.watchkitapp,,,watch
+es.mobile.dia.watchkitapp,es.mobile.dia.watchkitapp,,,watch
+io.robbie.HomeAssistant.watchkitapp,io.robbie.HomeAssistant.watchkitapp,,,watch
+com.apple.weather.watchapp,weather.watchapp,,,watch
