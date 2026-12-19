@@ -99,10 +99,10 @@ FROM a LEFT JOIN subcat_map m USING (subcategory)
 """)
 if OVERRIDES.exists():
     con.execute("""
-    CREATE TABLE overrides AS SELECT lower(activity) key, subcategory, category, CAST(productivity AS INTEGER) productivity
-    FROM read_csv(?, header=true, all_varchar=true)""", [str(OVERRIDES)])
+    CREATE TABLE overrides AS SELECT lower(trim(activity)) pat, subcategory, category, CAST(productivity AS INTEGER) productivity
+    FROM read_csv(?, header=true, all_varchar=true, comment='#') WHERE trim(activity) <> ''""", [str(OVERRIDES)])
 else:
-    con.execute("CREATE TABLE overrides(key VARCHAR, subcategory VARCHAR, category VARCHAR, productivity INTEGER)")
+    con.execute("CREATE TABLE overrides(pat VARCHAR, subcategory VARCHAR, category VARCHAR, productivity INTEGER)")
 
 # 4) Local tracker spans -> 5-minute buckets (split spans that cross bucket edges).
 if TRACKER.exists():
@@ -177,6 +177,22 @@ else:
     con.execute("CREATE TABLE iphone_activity(ts TIMESTAMP, seconds INTEGER, activity VARCHAR, document VARCHAR, app_category VARCHAR, app_productivity INTEGER, is_web BOOLEAN)")
 
 # 6) Unified table. RescueTime is the source of truth up to the first day of local data.
+# Manual overrides (wildcards allowed) resolved per activity; the most specific (longest) pattern wins.
+con.execute("""
+CREATE TABLE ovr AS
+WITH k AS (SELECT DISTINCT lower(activity) key FROM rt_api UNION SELECT lower(activity) FROM local_activity
+           UNION SELECT lower(activity) FROM iphone_activity WHERE is_web)
+SELECT k.key, arg_max(o.subcategory, length(o.pat)) subcategory, arg_max(o.category, length(o.pat)) category,
+       arg_max(o.productivity, length(o.pat)) productivity
+FROM k JOIN overrides o ON k.key GLOB o.pat GROUP BY k.key
+""")
+# The Day view categorises local spans with activity_map (activity_categories.parquet): give it the overrides too.
+con.execute("""UPDATE activity_map SET subcategory = o.subcategory, category = o.category, productivity = o.productivity
+               FROM ovr o WHERE activity_map.key = o.key""")
+con.execute("""INSERT INTO activity_map (key, activity, kind, subcategory, category, productivity)
+               SELECT o.key, o.key, CASE WHEN regexp_matches(o.key, '^[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]+)?$') THEN 'website' ELSE 'app' END,
+                      o.subcategory, o.category, o.productivity
+               FROM ovr o ANTI JOIN activity_map a ON a.key = o.key""")
 con.execute("""
 CREATE TABLE activity AS
 -- Switch to local data the day after RescueTime stops logging (both overlap while RescueTime still runs).
@@ -184,16 +200,18 @@ WITH cutoff AS (SELECT greatest(
          (SELECT coalesce(min(date_trunc('day', ts)), TIMESTAMP '2999-01-01') FROM local_activity),
          (SELECT date_trunc('day', max(ts)) + INTERVAL 1 DAY FROM rt_api)) AS d),
 rt AS (
-  SELECT a.ts, a.seconds, a.activity, a.document, a.subcategory,
-         coalesce(m.category, a.subcategory) AS category, a.productivity, a.source, 'rescuetime' AS origin
-  FROM rt_api a LEFT JOIN subcat_map m USING (subcategory), cutoff WHERE a.ts < cutoff.d),
+  SELECT a.ts, a.seconds, a.activity, a.document, coalesce(o.subcategory, a.subcategory) AS subcategory,
+         coalesce(o.category, m.category, a.subcategory) AS category, coalesce(o.productivity, a.productivity) AS productivity,
+         a.source, 'rescuetime' AS origin
+  FROM rt_api a LEFT JOIN ovr o ON o.key = lower(a.activity)
+  LEFT JOIN subcat_map m ON m.subcategory = a.subcategory, cutoff WHERE a.ts < cutoff.d),
 loc AS (
   SELECT l.ts, l.seconds, l.activity, l.document,
          coalesce(o.subcategory, am.subcategory, 'Uncategorized') AS subcategory,
          coalesce(o.category, m.category, am.subcategory, 'Uncategorized') AS category,
          coalesce(o.productivity, am.productivity, 0) AS productivity, l.source, 'local' AS origin
   FROM local_activity l
-  LEFT JOIN overrides o ON o.key = lower(l.activity)
+  LEFT JOIN ovr o ON o.key = lower(l.activity)
   LEFT JOIN activity_map am ON am.key = lower(l.activity)
   LEFT JOIN subcat_map m ON m.subcategory = coalesce(o.subcategory, am.subcategory), cutoff WHERE l.ts >= cutoff.d),
 ph AS (
@@ -204,7 +222,7 @@ ph AS (
          CASE WHEN p.is_web THEN coalesce(o.productivity, am.productivity, p.app_productivity) ELSE p.app_productivity END AS productivity,
          'mobile' AS source, 'iphone' AS origin
   FROM iphone_activity p
-  LEFT JOIN overrides o ON p.is_web AND o.key = lower(p.activity)
+  LEFT JOIN ovr o ON p.is_web AND o.key = lower(p.activity)
   LEFT JOIN activity_map am ON p.is_web AND am.key = lower(p.activity)
   LEFT JOIN subcat_map m ON m.subcategory = coalesce(o.subcategory, am.subcategory))
 SELECT * FROM rt UNION ALL SELECT * FROM loc UNION ALL SELECT * FROM ph

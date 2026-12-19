@@ -1,0 +1,46 @@
+activity,subcategory,category,productivity
+# Personal overrides: activity is an app or domain (lowercase), * and ? work as wildcards.
+# They win over RescueTime's categorisation, also for the RescueTime history.
+*datocat*,Side Projects,Side Projects,2
+dato.cat,Side Projects,Side Projects,2
+*datoflow*,Side Projects,Side Projects,2
+*dataflow-deck*,Side Projects,Side Projects,2
+*nominao*,Side Projects,Side Projects,2
+victoriano.me,Side Projects,Side Projects,2
+*.victoriano.me,Side Projects,Side Projects,2
+*.victoriano.me.,Side Projects,Side Projects,2
+*calmdigest*,Side Projects,Side Projects,2
+openbot,AI Assistants,AI Assistants,1
+openbot.run,AI Assistants,AI Assistants,1
+chatwise,AI Assistants,AI Assistants,1
+deepnote.com,Software Development,Software Development,2
+console.apify.com,Software Development,Software Development,2
+*hex.tech,Software Development,Software Development,2
+tad,Software Development,Software Development,2
+huggingface.co,Software Development,Software Development,2
+vercel.com,Software Development,Software Development,2
+fivetran.com,Software Development,Software Development,2
+cloud.getdbt.com,Software Development,Software Development,2
+*.tryretool.com,Software Development,Software Development,2
+app.snowflake.com,Software Development,Software Development,2
+tally.so,Business,Business,1
+app.factorialhr.com,Business,Business,1
+app.holded.com,Business,Business,1
+app.whalesync.com,Business,Business,1
+app.folk.app,Business,Business,1
+eu.posthog.com,Business,Business,1
+app.clay.com,Business,Business,1
+dataiku.com,Business,Business,1
+my.causal.app,Business,Business,1
+pitch,Design & Composition,Design & Composition,2
+craft,Design & Composition,Design & Composition,2
+veed.io,Design & Composition,Design & Composition,2
+framer.com,Design & Composition,Design & Composition,2
+graphext.vowel.com,Communication & Scheduling,Communication & Scheduling,0
+streamyard.com,Communication & Scheduling,Communication & Scheduling,0
+loom.com,Communication & Scheduling,Communication & Scheduling,0
+cleanshot x,Utilities,Utilities,0
+rize,Utilities,Utilities,0
+camo studio,Utilities,Utilities,0
+flotato,Utilities,Utilities,0
+archive.ph,News & Opinion,News & Opinion,-2
