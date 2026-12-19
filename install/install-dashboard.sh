@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Optional: keep the dashboard always running on http://localhost:3917
-# and rebuild data/parquet every night (04:00) and at login, then upload it to Cloudflare R2.
+# and rebuild data/parquet every 15 minutes and at login, precompute the default views (snapshots.py)
+# and upload it all to Cloudflare R2.
 # If an LLM is configured in local.env (LLM_API_KEY or LLM_OP_REF), also write AI time entries every hour.
 set -euo pipefail
 ROOT=${0:A:h:h}
@@ -12,6 +13,11 @@ PATH_ENV="/opt/homebrew/bin:/opt/homebrew/opt/node@22/bin:/usr/local/bin:/usr/bi
 mkdir -p "$LOGDIR" "$LA"
 
 cd "$ROOT/dashboard" && pnpm install --frozen-lockfile && pnpm build
+
+source "$ROOT/install/launchers.sh"
+build_launcher Menu swiftc -O "$ROOT/install/Menu.swift"
+build_dashboard_launcher Dashboard -DDASHBOARD
+build_dashboard_launcher Rebuild
 
 write_plist() { # label, program args (xml), extra keys (xml)
   cat > "$LA/$1.plist" <<EOF
@@ -31,18 +37,19 @@ EOF
 }
 
 write_plist "$PREFIX-dashboard" \
-  "<string>/bin/zsh</string><string>-c</string><string>cd '$ROOT/dashboard' &amp;&amp; exec pnpm start -p 3917</string>" \
+  "<string>$BIN/ScreenTimeTracker Dashboard</string><string>$BIN/ScreenTimeTracker Menu</string><string>-c</string><string>cd '$ROOT/dashboard' &amp;&amp; exec pnpm start -p 3917</string>" \
   "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>"
 
 write_plist "$PREFIX-rebuild" \
-  "<string>/bin/zsh</string><string>-c</string><string>cd '$ROOT' &amp;&amp; uv run scripts/build_db.py &amp;&amp; uv run scripts/sync_r2.py</string>" \
-  "<key>RunAtLoad</key><true/><key>StartCalendarInterval</key><dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>0</integer></dict>"
+  "<string>$BIN/ScreenTimeTracker Rebuild</string><string>-c</string><string>cd '$ROOT' &amp;&amp; uv run scripts/build_db.py &amp;&amp; uv run scripts/snapshots.py &amp;&amp; uv run scripts/sync_r2.py</string>" \
+  "<key>RunAtLoad</key><true/><key>StartInterval</key><integer>900</integer>"
 
 if [[ -n "${LLM_API_KEY:-}${LLM_OP_REF:-}" ]]; then
+  build_dashboard_launcher Entries
   write_plist "$PREFIX-entries" \
-    "<string>/bin/zsh</string><string>-c</string><string>cd '$ROOT' &amp;&amp; uv run scripts/entries.py</string>" \
+    "<string>$BIN/ScreenTimeTracker Entries</string><string>-c</string><string>cd '$ROOT' &amp;&amp; uv run scripts/entries.py</string>" \
     "<key>StartInterval</key><integer>3600</integer>"
   echo "AI time entries: every hour (data/entries/)"
 fi
 
-echo "Dashboard: http://localhost:3917 (rebuilds nightly at 04:00)"
+echo "Dashboard: http://localhost:3917 (data rebuilt every 15 min)"

@@ -8,6 +8,8 @@ LABEL="${STT_LABEL_PREFIX:-local.screentime}-tracker"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOGDIR="$HOME/Library/Logs/screentime-tracker"
 
+source "$ROOT/install/launchers.sh"
+
 cd "$ROOT/agent" && swift build -c release
 mkdir -p "$APP/Contents/MacOS" "$LOGDIR"
 cp .build/release/stt-agent "$APP/Contents/MacOS/stt-agent"
@@ -25,12 +27,13 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 codesign --force --sign - --identifier "$LABEL" "$APP"
 
+ln -sfn "$APP/Contents/MacOS/stt-agent" "$BIN/ScreenTimeTracker"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/stt-agent</string></array>
+  <key>ProgramArguments</key><array><string>$BIN/ScreenTimeTracker</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string>
