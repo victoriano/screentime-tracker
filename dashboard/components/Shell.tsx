@@ -37,6 +37,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
               </Link>
             ))}
           </nav>
+          {!CLOUD && <ExtensionWarning />}
           <DeviceSeg />
           <span className="label-xs hidden shrink-0 items-center gap-1.5 lg:flex">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" />
@@ -55,13 +56,41 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 /** Hosted mode: how old the data is (time of the last rebuild that produced the snapshots). */
 function Freshness() {
   const [at, setAt] = useState<string | null>(null);
-  const [, tick] = useState(0);
+  const [now, setNow] = useState(0);
   useEffect(() => {
-    import("@/lib/cloud").then((m) => m.snapManifest()).then((x) => setAt(x?.generated ?? null));
-    const t = setInterval(() => tick((n) => n + 1), 60_000);
+    import("@/lib/cloud").then((m) => m.snapManifest()).then((x) => { setAt(x?.generated ?? null); setNow(Date.now()); });
+    const t = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(t);
   }, []);
-  if (!at) return <>R2</>;
-  const min = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 60_000));
+  if (!at || !now) return <>R2</>;
+  const min = Math.max(0, Math.round((now - new Date(at).getTime()) / 60_000));
   return <>R2 · {min < 1 ? "ahora" : min < 60 ? `hace ${min} min` : `hace ${Math.round(min / 60)} h`}</>;
+}
+
+type SilentProfile = { dir: string; name: string; email: string | null; silentMin: number | null };
+
+/** Local mode: warns when a Chrome profile is open but its extension has been silent (lib/health.ts). */
+function ExtensionWarning() {
+  const [silent, setSilent] = useState<SilentProfile[]>([]);
+  const [limit, setLimit] = useState(10);
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetch("/api/health", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((h) => {
+      if (alive && h) { setSilent(h.silent ?? []); setLimit(h.thresholdMin ?? 10); }
+    }).catch(() => {});
+    load();
+    const t = setInterval(load, 60_000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  if (!silent.length) return null;
+  const ago = (m: number | null) => (m === null ? "nunca" : m < 60 ? `hace ${m} min` : m < 2880 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d`);
+  const detail = silent.map((p) => `${p.name}${p.email ? ` (${p.email})` : ""} [${p.dir}]: última señal ${ago(p.silentMin)}`).join("\n");
+  return (
+    <span className="label-xs flex shrink-0 items-center gap-1.5 !text-warning" role="status"
+      title={`Perfiles de Chrome abiertos sin datos de la extensión en ${limit} min.\n${detail}\nCárgala en chrome://extensions › Cargar descomprimida › extension/`}>
+      <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+      <span className="hidden sm:inline">Extensión sin señal:</span>
+      {silent.length === 1 ? silent[0].name : `${silent.length} perfiles`}
+    </span>
+  );
 }

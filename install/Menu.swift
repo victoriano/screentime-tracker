@@ -26,7 +26,32 @@ let actions = Actions()
 let menu = NSMenu()
 menu.addItem(withTitle: "ScreenTimeTracker", action: nil, keyEquivalent: "")
 menu.addItem(withTitle: "Abrir panel", action: #selector(Actions.dashboard), keyEquivalent: "").target = actions
+let warningItem = NSMenuItem(title: "", action: #selector(Actions.dashboard), keyEquivalent: "")
+warningItem.target = actions
+warningItem.isHidden = true
+menu.addItem(warningItem)
 item.menu = menu
+
+// Chrome profiles that are open but whose extension went silent (dashboard /api/health): warning icon + menu line.
+let warnIcon = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Extensión sin señal")
+warnIcon?.isTemplate = true
+func checkHealth() {
+    var req = URLRequest(url: URL(string: "http://127.0.0.1:3917/api/health")!)
+    req.timeoutInterval = 10
+    URLSession.shared.dataTask(with: req) { data, _, _ in
+        let j = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let silent = (j?["silent"] as? [[String: Any]]) ?? []
+        let names = silent.compactMap { $0["name"] as? String }
+        DispatchQueue.main.async {
+            warningItem.isHidden = names.isEmpty
+            warningItem.title = "Extensión de Chrome sin señal: " + names.joined(separator: ", ")
+            item.button?.image = names.isEmpty ? icon : (warnIcon ?? icon)
+            item.button?.toolTip = names.isEmpty ? "ScreenTimeTracker" : warningItem.title
+        }
+    }.resume()
+}
+Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in checkHealth() }
+DispatchQueue.main.asyncAfter(deadline: .now() + 15) { checkHealth() }
 // Only show the clock while the actual capture app is running.
 let executable = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Applications/ScreenTimeTracker.app/Contents/MacOS/stt-agent")
