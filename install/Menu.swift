@@ -115,9 +115,11 @@ func add(_ title: String, _ sel: Selector?) -> NSMenuItem {
     if sel == nil { i.isEnabled = false }
     return i
 }
-let statusLine = add("ScreenTimeTracker", nil)
+let statusLine = add("ScreenTimeTracker", #selector(Actions.dashboard))
 let todayLine = add("", nil)
 let lastLine = add("", nil)
+let summarySeparator = NSMenuItem.separator()
+menu.addItem(summarySeparator)   // today's productivity summary goes right after this (see showSummary)
 menu.addItem(.separator())
 let resumeItem = add("Reanudar grabación", #selector(Actions.resume))
 let pause15Item = add("Pausar 15 minutos", #selector(Actions.pause15))
@@ -141,10 +143,11 @@ func refresh() {
     let stats = todayStats()
     let now = Date().timeIntervalSince1970
     if let p = paused {
-        statusLine.title = p == 0 ? "⏸ Parado: no se graba nada" : "⏸ En pausa hasta las \(clock(p))"
+        let t = p == 0 ? "⏸ Parado: no se graba nada" : "⏸ En pausa hasta las \(clock(p))"
+        statusLine.attributedTitle = styled([(t, levelColor(-1))])
         item.button?.title = " Pausa"
     } else {
-        statusLine.title = "● Grabando"
+        statusLine.attributedTitle = styled([("● ", levelColor(2)), ("Grabando", .labelColor)])
         item.button?.title = " " + hm(stats.active)
     }
     todayLine.title = "Hoy: \(hm(stats.active)) de actividad"
@@ -159,9 +162,128 @@ func refresh() {
     warningItem.isHidden = silentProfiles.isEmpty
     warningItem.title = "⚠︎ Extensión de Chrome sin señal: " + silentProfiles.joined(separator: ", ")
     item.button?.image = paused != nil ? (pauseIcon ?? icon) : silentProfiles.isEmpty ? icon : (warnIcon ?? icon)
-    item.button?.toolTip = paused != nil ? statusLine.title
+    item.button?.toolTip = paused != nil ? statusLine.attributedTitle?.string
         : silentProfiles.isEmpty ? "ScreenTimeTracker: hoy \(hm(stats.active))" : warningItem.title
 }
+
+// MARK: - Today's productivity summary (dashboard /api/day: same categories as the dashboard)
+
+let LEVELS: [(p: Int, label: String, color: NSColor)] = [
+    (2, "Muy productivo", NSColor(srgbRed: 0x32/255.0, green: 0xa4/255.0, blue: 0x67/255.0, alpha: 1)),
+    (1, "Productivo", NSColor(srgbRed: 0x00/255.0, green: 0xa3/255.0, blue: 0x96/255.0, alpha: 1)),
+    (0, "Neutral", NSColor(srgbRed: 0x5f/255.0, green: 0x6b/255.0, blue: 0x7c/255.0, alpha: 1)),
+    (-1, "Distrae", NSColor(srgbRed: 0xec/255.0, green: 0x9a/255.0, blue: 0x3c/255.0, alpha: 1)),
+    (-2, "Distrae mucho", NSColor(srgbRed: 0xcd/255.0, green: 0x42/255.0, blue: 0x46/255.0, alpha: 1)),
+]
+func levelColor(_ p: Int) -> NSColor { LEVELS.first { $0.p == p }?.color ?? .secondaryLabelColor }
+func pulseColor(_ v: Int) -> NSColor { levelColor(v >= 75 ? 2 : v >= 60 ? 1 : v >= 45 ? 0 : v >= 30 ? -1 : -2) }
+
+/// "chatgpt" -> "Chatgpt", "visual studio code" -> "Visual Studio Code"; domains stay as they are.
+func pretty(_ key: String) -> String {
+    key.contains(".") ? key : key.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+}
+
+let menuFont = NSFont.menuFont(ofSize: 0)
+let smallFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+let rightTab: NSParagraphStyle = {
+    let ps = NSMutableParagraphStyle()
+    ps.tabStops = [NSTextTab(textAlignment: .right, location: 250)]
+    return ps
+}()
+
+func styled(_ parts: [(String, NSColor)], font: NSFont = menuFont, tabs: Bool = false) -> NSAttributedString {
+    let out = NSMutableAttributedString()
+    for (t, c) in parts {
+        var a: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: c]
+        if tabs { a[.paragraphStyle] = rightTab }
+        out.append(NSAttributedString(string: t, attributes: a))
+    }
+    return out
+}
+
+var summaryItems: [NSMenuItem] = []
+func showSummary(_ segs: [[String: Any]]) {
+    for i in summaryItems { menu.removeItem(i) }
+    summaryItems = []
+    var byLevel: [Int: Double] = [:], byActivity: [String: (secs: Double, p: Int)] = [:]
+    for s in segs {
+        guard let secs = s["secs"] as? Double, let key = s["activity"] as? String else { continue }
+        let p = (s["productivity"] as? Int) ?? 0
+        byLevel[p, default: 0] += secs
+        let cur = byActivity[key] ?? (0, p)
+        byActivity[key] = (cur.secs + secs, p)
+    }
+    let total = byLevel.values.reduce(0, +)
+    var lines: [NSMenuItem] = []
+    func line(_ a: NSAttributedString) {
+        let i = NSMenuItem(title: a.string, action: #selector(Actions.dashboard), keyEquivalent: "")
+        i.target = actions
+        i.attributedTitle = a
+        lines.append(i)
+    }
+    func header(_ t: String) {
+        let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+        i.isEnabled = false
+        i.attributedTitle = styled([(t.uppercased(), .secondaryLabelColor)], font: smallFont)
+        lines.append(i)
+    }
+    if total < 60 {
+        header("Productividad de hoy")
+        line(styled([("Todavía no hay datos de hoy", .secondaryLabelColor)]))
+    } else {
+        let pulse = Int((100 * byLevel.reduce(0) { $0 + $1.value * Double($1.key + 2) } / (4 * total)).rounded())
+        let good = (byLevel[2] ?? 0) + (byLevel[1] ?? 0), bad = (byLevel[-1] ?? 0) + (byLevel[-2] ?? 0)
+        header("Productividad de hoy")
+        line(styled([("Pulso \(pulse)", pulseColor(pulse)), ("   ·   ", .tertiaryLabelColor),
+                     ("▲ \(hm(good))", levelColor(1)), ("   ", .labelColor),
+                     ("● \(hm(byLevel[0] ?? 0))", levelColor(0)), ("   ", .labelColor),
+                     ("▼ \(hm(bad))", levelColor(-1))]))
+        // Share of the day per level, 30 blocks wide, very productive on the left.
+        let width = 30
+        var bar: [(String, NSColor)] = [], used = 0
+        for (n, l) in LEVELS.enumerated() {
+            let share = (byLevel[l.p] ?? 0) / total
+            let blocks = n == LEVELS.count - 1 ? width - used : Int((share * Double(width)).rounded())
+            if blocks > 0 { bar.append((String(repeating: "▆", count: blocks), l.color)); used += blocks }
+        }
+        line(styled(bar, font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)))
+        let ranked = byActivity.sorted { $0.value.secs > $1.value.secs }
+        let top = ranked.filter { $0.value.p > 0 && $0.value.secs >= 60 }.prefix(3)
+        let worst = ranked.filter { $0.value.p < 0 && $0.value.secs >= 60 }.prefix(3)
+        header("Lo más productivo")
+        if top.isEmpty { line(styled([("Nada todavía", .secondaryLabelColor)])) }
+        for (k, v) in top {
+            line(styled([("● ", levelColor(v.p)), (pretty(k), .labelColor), ("\t" + hm(v.secs), .secondaryLabelColor)], tabs: true))
+        }
+        header("Lo que más te distrae")
+        if worst.isEmpty { line(styled([("Nada que te distraiga hoy", .secondaryLabelColor)])) }
+        for (k, v) in worst {
+            line(styled([("● ", levelColor(v.p)), (pretty(k), .labelColor), ("\t" + hm(v.secs), .secondaryLabelColor)], tabs: true))
+        }
+    }
+    var at = menu.index(of: summarySeparator) + 1
+    for i in lines { menu.insertItem(i, at: at); at += 1 }
+    summaryItems = lines
+}
+
+func loadSummary() {
+    var req = URLRequest(url: URL(string: "http://127.0.0.1:3917/api/day?source=local")!)
+    req.timeoutInterval = 15
+    URLSession.shared.dataTask(with: req) { data, _, _ in
+        guard let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let segs = j["segments"] as? [[String: Any]] else { return }
+        DispatchQueue.main.async { showSummary(segs) }
+    }.resume()
+}
+
+// Fresh numbers every time the menu opens, plus every 2 minutes in the background.
+final class MenuWatcher: NSObject, NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) { refresh(); loadSummary() }
+}
+let watcher = MenuWatcher()
+menu.delegate = watcher
+Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { _ in loadSummary() }
+DispatchQueue.main.asyncAfter(deadline: .now() + 5) { loadSummary() }
 
 // Chrome profiles that are open but whose extension went silent (dashboard /api/health): warning icon + menu line.
 let warnIcon = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Extensión sin señal")
