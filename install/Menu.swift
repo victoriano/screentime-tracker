@@ -234,10 +234,10 @@ func refresh() {
     let now = Date().timeIntervalSince1970
     if let p = paused {
         let t = p == 0 ? "⏸ Parado: no se graba nada" : "⏸ En pausa hasta las \(clock(p))"
-        statusLine.attributedTitle = styled([(t, levelColor(-1))])
+        statusLine.attributedTitle = styled([(t, textColor(-1))])
         item.button?.title = " Pausa"
     } else {
-        statusLine.attributedTitle = styled([("● ", levelColor(2)), ("Grabando", .labelColor)])
+        statusLine.attributedTitle = styled([("● ", textColor(2)), ("Grabando", .labelColor)])
         item.button?.title = " " + hm(stats.active)
     }
     todayLine.title = "Hoy: \(hm(stats.active)) de actividad"
@@ -265,8 +265,21 @@ let LEVELS: [(p: Int, label: String, color: NSColor)] = [
     (-1, "Distrae", NSColor(srgbRed: 0xec/255.0, green: 0x9a/255.0, blue: 0x3c/255.0, alpha: 1)),
     (-2, "Distrae mucho", NSColor(srgbRed: 0xcd/255.0, green: 0x42/255.0, blue: 0x46/255.0, alpha: 1)),
 ]
-func levelColor(_ p: Int) -> NSColor { LEVELS.first { $0.p == p }?.color ?? .secondaryLabelColor }
-func pulseColor(_ v: Int) -> NSColor { levelColor(v >= 75 ? 2 : v >= 60 ? 1 : v >= 45 ? 0 : v >= 30 ? -1 : -2) }
+func hex(_ v: Int) -> NSColor {
+    NSColor(srgbRed: CGFloat(v >> 16 & 0xff) / 255, green: CGFloat(v >> 8 & 0xff) / 255, blue: CGFloat(v & 0xff) / 255, alpha: 1)
+}
+/// Text colours per level, readable on the menu: darker shades in light mode, lighter in dark mode.
+/// (The colour bar keeps the dashboard's own colours in LEVELS.)
+let TEXT: [Int: (light: Int, dark: Int)] = [
+    2: (0x1d7a46, 0x52d08d), 1: (0x00776d, 0x33c9bb), 0: (0x4a5462, 0xa3adba), -1: (0xa85300, 0xf7ad5e), -2: (0xb0262b, 0xf27176),
+]
+func textColor(_ p: Int) -> NSColor {
+    guard let c = TEXT[p] else { return .secondaryLabelColor }
+    return NSColor(name: nil) { ap in
+        hex(ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? c.dark : c.light)
+    }
+}
+func pulseColor(_ v: Int) -> NSColor { textColor(v >= 75 ? 2 : v >= 60 ? 1 : v >= 45 ? 0 : v >= 30 ? -1 : -2) }
 
 /// "chatgpt" -> "Chatgpt", "visual studio code" -> "Visual Studio Code"; domains stay as they are.
 func pretty(_ key: String) -> String {
@@ -398,9 +411,9 @@ func showSummary(_ segs: [[String: Any]]) {
         let good = (byLevel[2] ?? 0) + (byLevel[1] ?? 0), bad = (byLevel[-1] ?? 0) + (byLevel[-2] ?? 0)
         header("Productividad de hoy")
         line(styled([("Pulso \(pulse)", pulseColor(pulse)), ("   ·   ", .tertiaryLabelColor),
-                     ("▲ \(hm(good))", levelColor(1)), ("   ", .labelColor),
-                     ("● \(hm(byLevel[0] ?? 0))", levelColor(0)), ("   ", .labelColor),
-                     ("▼ \(hm(bad))", levelColor(-1))]))
+                     ("▲ \(hm(good))", textColor(1)), ("   ", .labelColor),
+                     ("● \(hm(byLevel[0] ?? 0))", textColor(0)), ("   ", .labelColor),
+                     ("▼ \(hm(bad))", textColor(-1))]))
         // Share of the day per level, 30 blocks wide, very productive on the left.
         let width = 30
         var bar: [(String, NSColor)] = [], used = 0
@@ -417,10 +430,10 @@ func showSummary(_ segs: [[String: Any]]) {
             if let b = f.baseline, b > 0 {
                 let diff = Int(((f.perHour / b - 1) * 100).rounded())
                 let (txt, col): (String, NSColor) =
-                    diff <= -15 ? ("\(-diff) % menos saltos: más foco que tu media", levelColor(2)) :
-                    diff < 15 ? ("En tu media (\(diff >= 0 ? "+" : "")\(diff) %)", levelColor(0)) :
-                    diff < 40 ? ("\(diff) % más saltos que tu media", levelColor(-1)) :
-                                ("\(diff) % más saltos que tu media", levelColor(-2))
+                    diff <= -15 ? ("\(-diff) % menos saltos: más foco que tu media", textColor(2)) :
+                    diff < 15 ? ("En tu media (\(diff >= 0 ? "+" : "")\(diff) %)", textColor(0)) :
+                    diff < 40 ? ("\(diff) % más saltos que tu media", textColor(-1)) :
+                                ("\(diff) % más saltos que tu media", textColor(-2))
                 line(styled([(txt, col), ("   media: cada \(every(b)), \(f.baseDays) " + (f.baseDays == 1 ? "día" : "días"),
                               .secondaryLabelColor)]))
             }
@@ -435,13 +448,13 @@ func showSummary(_ segs: [[String: Any]]) {
         header("Lo más productivo")
         if top.isEmpty { line(styled([("Nada todavía", .secondaryLabelColor)])) }
         for (k, v) in top {
-            line(styled([("● ", levelColor(v.p)), (pretty(k), .labelColor), ("\t" + hm(v.secs), .secondaryLabelColor)], tabs: true))
+            line(styled([("● ", textColor(v.p)), (pretty(k), .labelColor), ("\t" + hm(v.secs), .secondaryLabelColor)], tabs: true))
             lines.last?.submenu = detailMenu(k, segs, total: v.secs)
         }
         header("Lo que más te distrae")
         if worst.isEmpty { line(styled([("Nada que te distraiga hoy", .secondaryLabelColor)])) }
         for (k, v) in worst {
-            line(styled([("● ", levelColor(v.p)), (pretty(k), .labelColor), ("\t" + hm(v.secs), .secondaryLabelColor)], tabs: true))
+            line(styled([("● ", textColor(v.p)), (pretty(k), .labelColor), ("\t" + hm(v.secs), .secondaryLabelColor)], tabs: true))
             lines.last?.submenu = detailMenu(k, segs, total: v.secs)
         }
     }
