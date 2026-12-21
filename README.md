@@ -97,7 +97,9 @@ and the menu bar icon also warn when an open Chrome profile has sent no signal f
 The menu bar icon shows today's active time next to it (or «Pausa»). Its menu shows whether it is
 recording, today's total and when the last span was saved, today's productivity (pulse, productive /
 neutral / distracting time, a colour bar, and the top 3 productive and distracting activities, with the
-dashboard's categories via `/api/day`), links to the local dashboard and to
+dashboard's categories via `/api/day`), a focus line (how often you switch app or site per active hour, compared with your earlier
+tracker days, and today's longest focus block), and a submenu per activity with today's sessions and
+windows or pages. App names come from tracker.db. The links open today's day view, links to the local dashboard and to
 screentime.victoriano.me, and lets you pause for 15 min, 1 hour, until tomorrow, or stop until you
 resume. The pause lives in `~/Library/Application Support/screentime-tracker/paused-until` (an epoch
 second, or `0` for "until resumed"); while it exists stt-agent records nothing, including the

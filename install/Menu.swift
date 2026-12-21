@@ -92,11 +92,101 @@ func clock(_ ts: Double) -> String {
     return f.string(from: Date(timeIntervalSince1970: ts))
 }
 
+func todayISO() -> String {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd"
+    f.locale = Locale(identifier: "en_US_POSIX")
+    return f.string(from: Date())
+}
+
+/// Real app names as the tracker saw them ("ChatGPT", "System Settings"), keyed like the dashboard's activity
+/// (lowercased app name). Refreshed with every summary.
+func appNames() -> [String: String] {
+    var db: OpaquePointer?
+    let path = support.appendingPathComponent("tracker.db").path
+    guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { sqlite3_close(db); return [:] }
+    defer { sqlite3_close(db) }
+    sqlite3_busy_timeout(db, 2000)
+    var st: OpaquePointer?, out: [String: String] = [:]
+    if sqlite3_prepare_v2(db, "SELECT DISTINCT app_name FROM spans WHERE end_ts > ?1 AND app_name IS NOT NULL", -1, &st, nil) == SQLITE_OK {
+        sqlite3_bind_double(st, 1, Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 - 86400)
+        while sqlite3_step(st) == SQLITE_ROW {
+            guard let c = sqlite3_column_text(st, 0) else { continue }
+            let name = String(cString: c).trimmingCharacters(in: CharacterSet(charactersIn: "\u{200E}\u{200F}").union(.whitespaces))
+            out[String(cString: c).lowercased()] = name
+            out[name.lowercased()] = name
+        }
+    }
+    sqlite3_finalize(st)
+    return out
+}
+var names: [String: String] = [:]
+
+// MARK: - Focus: app switches per active hour (today vs earlier tracker days) and the longest focus block today.
+// A switch is a change of app or website between consecutive non-idle spans of at least 5 s. Only tracker.db days
+// count: the RescueTime history is in 5-minute buckets and cannot show switches.
+struct Focus { var perHour: Double; var baseline: Double?; var baseDays: Int; var longest: (key: String, secs: Double, start: Double, end: Double)? }
+
+func focusStats() -> Focus? {
+    var db: OpaquePointer?
+    let path = support.appendingPathComponent("tracker.db").path
+    guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { sqlite3_close(db); return nil }
+    defer { sqlite3_close(db) }
+    sqlite3_busy_timeout(db, 2000)
+    var st: OpaquePointer?
+    let perDay = """
+      WITH s AS (SELECT date(start_ts,'unixepoch','localtime') d, start_ts, duration, lower(coalesce(domain, app_name)) k
+                 FROM spans WHERE is_idle = 0 AND duration >= 5),
+           l AS (SELECT d, duration, k, LAG(k) OVER (PARTITION BY d ORDER BY start_ts) pk FROM s)
+      SELECT d = date('now','localtime'), sum(duration), sum(k <> pk) FROM l GROUP BY d
+      """
+    var today: (secs: Double, sw: Double)?, baseSecs = 0.0, baseSw = 0.0, baseDays = 0
+    if sqlite3_prepare_v2(db, perDay, -1, &st, nil) == SQLITE_OK {
+        while sqlite3_step(st) == SQLITE_ROW {
+            let isToday = sqlite3_column_int(st, 0) == 1, secs = sqlite3_column_double(st, 1), sw = sqlite3_column_double(st, 2)
+            if isToday { today = (secs, sw) }
+            else if secs >= 1800 { baseSecs += secs; baseSw += sw; baseDays += 1 }   // days with 30+ active minutes
+        }
+    }
+    sqlite3_finalize(st)
+    guard let t = today, t.secs >= 600 else { return nil }
+    // Longest block today: consecutive non-idle spans of one app/site; gaps under 60 s and detours under 30 s do not break it.
+    var longest: (key: String, secs: Double, start: Double, end: Double)?
+    var cur: (key: String, secs: Double, start: Double, end: Double)?
+    if sqlite3_prepare_v2(db, """
+      SELECT lower(coalesce(domain, app_name)), start_ts, end_ts, duration FROM spans
+      WHERE is_idle = 0 AND start_ts >= ?1 ORDER BY start_ts
+      """, -1, &st, nil) == SQLITE_OK {
+        sqlite3_bind_double(st, 1, Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
+        while sqlite3_step(st) == SQLITE_ROW {
+            guard let c = sqlite3_column_text(st, 0) else { continue }
+            let k = String(cString: c), a = sqlite3_column_double(st, 1), b = sqlite3_column_double(st, 2), d = sqlite3_column_double(st, 3)
+            if var x = cur, (x.key == k || d < 30), a - x.end < 60 {
+                if x.key == k { x.secs += d }
+                x.end = b; cur = x
+            } else if d >= 30 || cur == nil {
+                cur = (k, d, a, b)
+            }
+            if let x = cur, x.secs > (longest?.secs ?? 0) { longest = x }
+        }
+    }
+    sqlite3_finalize(st)
+    return Focus(perHour: t.sw / (t.secs / 3600), baseline: baseDays > 0 ? baseSw / (baseSecs / 3600) : nil,
+                 baseDays: baseDays, longest: longest)
+}
+
+/// "every 56 s" / "every 1m 15s" for a rate of switches per hour.
+func every(_ perHour: Double) -> String {
+    guard perHour > 0 else { return "—" }
+    let s = Int((3600 / perHour).rounded())
+    return s < 60 ? "\(s) s" : s % 60 == 0 ? "\(s / 60) min" : "\(s / 60)m \(String(format: "%02d", s % 60))s"
+}
+
 // MARK: - Menu
 
 final class Actions: NSObject {
-    @objc func dashboard() { NSWorkspace.shared.open(URL(string: "http://localhost:3917")!) }
-    @objc func web() { NSWorkspace.shared.open(URL(string: "https://screentime.victoriano.me")!) }
+    @objc func dashboard() { NSWorkspace.shared.open(URL(string: "http://localhost:3917/day?date=\(todayISO())")!) }
+    @objc func web() { NSWorkspace.shared.open(URL(string: "https://screentime.victoriano.me/day?date=\(todayISO())")!) }
     @objc func pause15() { setPause(until: Date().timeIntervalSince1970 + 15 * 60) }
     @objc func pause60() { setPause(until: Date().timeIntervalSince1970 + 60 * 60) }
     @objc func pauseTomorrow() {
@@ -180,7 +270,8 @@ func pulseColor(_ v: Int) -> NSColor { levelColor(v >= 75 ? 2 : v >= 60 ? 1 : v 
 
 /// "chatgpt" -> "Chatgpt", "visual studio code" -> "Visual Studio Code"; domains stay as they are.
 func pretty(_ key: String) -> String {
-    key.contains(".") ? key : key.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    if let n = names[key] { return n }
+    return key.contains(".") ? key : key.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
 }
 
 let menuFont = NSFont.menuFont(ofSize: 0)
@@ -201,10 +292,82 @@ func styled(_ parts: [(String, NSColor)], font: NSFont = menuFont, tabs: Bool = 
     return out
 }
 
+func clockOfDay(_ minute: Double) -> String {
+    let m = Int(minute.rounded(.down))
+    return String(format: "%02d:%02d", m / 60 % 24, m % 60)
+}
+func short(_ t: String, _ n: Int = 48) -> String { t.count > n ? String(t.prefix(n - 1)) + "…" : t }
+func dur(_ s: Double) -> String { s < 60 ? "<1m" : hm(s) }
+
+/// Submenu for one activity: when (sessions, gaps under 3 min merged) and what (top windows / pages).
+func detailMenu(_ key: String, _ segs: [[String: Any]], total: Double) -> NSMenu {
+    let m = NSMenu()
+    m.autoenablesItems = false
+    func info(_ a: NSAttributedString) {
+        let i = NSMenuItem(title: a.string, action: #selector(Actions.dashboard), keyEquivalent: "")
+        i.target = actions
+        i.attributedTitle = a
+        m.addItem(i)
+    }
+    func head(_ t: String) {
+        let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+        i.isEnabled = false
+        i.attributedTitle = styled([(t.uppercased(), .secondaryLabelColor)], font: smallFont)
+        m.addItem(i)
+    }
+    let mine = segs.filter { ($0["activity"] as? String) == key }
+        .compactMap { s -> (start: Double, secs: Double, doc: String)? in
+            guard let st = s["start"] as? Double, let secs = s["secs"] as? Double else { return nil }
+            return (st, secs, (s["document"] as? String) ?? "")
+        }.sorted { $0.start < $1.start }
+    // Sessions
+    var sessions: [(start: Double, end: Double, secs: Double, docs: [String: Double])] = []
+    for s in mine {
+        let end = s.start + s.secs / 60
+        if var last = sessions.last, s.start - last.end < 3 {
+            last.end = max(last.end, end); last.secs += s.secs
+            if !s.doc.isEmpty { last.docs[s.doc, default: 0] += s.secs }
+            sessions[sessions.count - 1] = last
+        } else {
+            sessions.append((s.start, end, s.secs, s.doc.isEmpty ? [:] : [s.doc: s.secs]))
+        }
+    }
+    head("\(pretty(key)) hoy: \(hm(total)) en \(sessions.count) " + (sessions.count == 1 ? "sesión" : "sesiones"))
+    m.addItem(.separator())
+    head("Cuándo")
+    let shown = sessions.filter { $0.secs >= 30 }.suffix(12)
+    if sessions.filter({ $0.secs >= 30 }).count > shown.count {
+        info(styled([("… \(sessions.filter { $0.secs >= 30 }.count - shown.count) sesiones antes", .secondaryLabelColor)]))
+    }
+    let mono = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+    for s in shown {
+        let doc = s.docs.max { $0.value < $1.value }?.key
+        var parts: [(String, NSColor)] = [("\(clockOfDay(s.start))–\(clockOfDay(s.end))", .labelColor),
+                                          ("  \(dur(s.secs))", .secondaryLabelColor)]
+        if let d = doc { parts.append(("   " + short(d, 44), .secondaryLabelColor)) }
+        info(styled(parts, font: mono))
+    }
+    // What
+    var docs: [String: Double] = [:]
+    for s in mine where !s.doc.isEmpty { docs[s.doc, default: 0] += s.secs }
+    let top = docs.sorted { $0.value > $1.value }.filter { $0.value >= 30 }.prefix(8)
+    if !top.isEmpty {
+        m.addItem(.separator())
+        head("En qué")
+        for (d, v) in top { info(styled([(short(d), .labelColor), ("\t" + dur(v), .secondaryLabelColor)], tabs: true)) }
+    }
+    m.addItem(.separator())
+    let open = NSMenuItem(title: "Ver el día en el panel", action: #selector(Actions.dashboard), keyEquivalent: "")
+    open.target = actions
+    m.addItem(open)
+    return m
+}
+
 var summaryItems: [NSMenuItem] = []
 func showSummary(_ segs: [[String: Any]]) {
     for i in summaryItems { menu.removeItem(i) }
     summaryItems = []
+    names = appNames()
     var byLevel: [Int: Double] = [:], byActivity: [String: (secs: Double, p: Int)] = [:]
     for s in segs {
         guard let secs = s["secs"] as? Double, let key = s["activity"] as? String else { continue }
@@ -247,6 +410,25 @@ func showSummary(_ segs: [[String: Any]]) {
             if blocks > 0 { bar.append((String(repeating: "▆", count: blocks), l.color)); used += blocks }
         }
         line(styled(bar, font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)))
+        if let f = focusStats() {
+            header("Foco")
+            line(styled([("↔ Cambias de app cada \(every(f.perHour))", .labelColor),
+                         ("   \(Int(f.perHour.rounded())) por hora", .secondaryLabelColor)]))
+            if let b = f.baseline, b > 0 {
+                let diff = Int(((f.perHour / b - 1) * 100).rounded())
+                let (txt, col): (String, NSColor) =
+                    diff <= -15 ? ("\(-diff) % menos saltos: más foco que tu media", levelColor(2)) :
+                    diff < 15 ? ("En tu media (\(diff >= 0 ? "+" : "")\(diff) %)", levelColor(0)) :
+                    diff < 40 ? ("\(diff) % más saltos que tu media", levelColor(-1)) :
+                                ("\(diff) % más saltos que tu media", levelColor(-2))
+                line(styled([(txt, col), ("   media: cada \(every(b)), \(f.baseDays) " + (f.baseDays == 1 ? "día" : "días"),
+                              .secondaryLabelColor)]))
+            }
+            if let l = f.longest, l.secs >= 60 {
+                line(styled([("Foco más largo: ", .secondaryLabelColor), ("\(hm(l.secs)) en \(pretty(l.key))", .labelColor),
+                             ("  (\(clock(l.start))–\(clock(l.end)))", .secondaryLabelColor)]))
+            }
+        }
         let ranked = byActivity.sorted { $0.value.secs > $1.value.secs }
         let top = ranked.filter { $0.value.p > 0 && $0.value.secs >= 60 }.prefix(3)
         let worst = ranked.filter { $0.value.p < 0 && $0.value.secs >= 60 }.prefix(3)
@@ -254,11 +436,13 @@ func showSummary(_ segs: [[String: Any]]) {
         if top.isEmpty { line(styled([("Nada todavía", .secondaryLabelColor)])) }
         for (k, v) in top {
             line(styled([("● ", levelColor(v.p)), (pretty(k), .labelColor), ("\t" + hm(v.secs), .secondaryLabelColor)], tabs: true))
+            lines.last?.submenu = detailMenu(k, segs, total: v.secs)
         }
         header("Lo que más te distrae")
         if worst.isEmpty { line(styled([("Nada que te distraiga hoy", .secondaryLabelColor)])) }
         for (k, v) in worst {
             line(styled([("● ", levelColor(v.p)), (pretty(k), .labelColor), ("\t" + hm(v.secs), .secondaryLabelColor)], tabs: true))
+            lines.last?.submenu = detailMenu(k, segs, total: v.secs)
         }
     }
     var at = menu.index(of: summarySeparator) + 1
