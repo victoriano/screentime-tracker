@@ -14,6 +14,8 @@ Sources (no app on the phone needed):
      -> data/iphone/safari_visits.parquet (needs Full Disk Access for the process; skipped otherwise).
 
 Only remote devices are read; this Mac's own data comes from the local tracker.
+Needs Full Disk Access for "ScreenTimeTracker Rebuild" (System Settings > Privacy & Security). Without it macOS
+asks "would like to access data from other apps" on every run; set STT_IPHONE=0 in local.env to turn it off.
 Usage: uv run scripts/iphone_import.py      (build_db.py also calls it)
 """
 import glob
@@ -144,7 +146,21 @@ def merge(name: str, cols: str, rows: list[tuple], key: str) -> int:
     return n
 
 
+def enabled() -> bool:
+    """STT_IPHONE=0 (environment or local.env) skips the import, so macOS never asks for access."""
+    v = os.environ.get("STT_IPHONE")
+    env = ROOT / "local.env"
+    if v is None and env.exists():
+        for line in env.read_text().splitlines():
+            if line.strip().startswith("STT_IPHONE="):
+                v = line.split("=", 1)[1].split("#")[0].strip().strip("'\"")
+    return v != "0"
+
+
 def main():
+    if not enabled():
+        print("iphone: skipped (STT_IPHONE=0)")
+        return
     ev = biome_events()
     n = merge("app_events", "ts TIMESTAMPTZ, bundle_id VARCHAR, starting BOOLEAN, reason VARCHAR, device VARCHAR",
               ev, "ts, bundle_id, starting")
