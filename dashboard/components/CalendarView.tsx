@@ -7,6 +7,7 @@ import { catColor, fmtH, GROUPS, pulseColor, SCORE, type Group } from "@/lib/sem
 import { CategoryFilter, Dot, Kpi, Loading, PageHead, Panel, Seg } from "./ui";
 import { useDevice } from "@/lib/device";
 import { bucketEnd, progress, projTotal, useDoneToday } from "@/lib/projection";
+import WeekView from "./WeekView";
 
 type DayRow = { day: string; hours: number; pulse: number | null; phone: number };
 
@@ -25,7 +26,7 @@ export default function CalendarView() {
   const [dev] = useDevice();
   const thisYear = new Date().getFullYear();
   const [year, setYear] = useState(thisYear);
-  const [scope, setScope] = useState<"year" | "all">("year");
+  const [scope, setScope] = useState<"week" | "year" | "all">("week");
   const [mode, setMode] = useState<"hours" | "pulse">("hours");
   const [filter, setFilter] = useState<string[]>([]);
   const [years, setYears] = useState<number[]>([]);
@@ -45,6 +46,7 @@ export default function CalendarView() {
 
   useEffect(() => {
     let alive = true;
+    if (scope === "week") return;
     setLoading(true);
     const range = scope === "all" ? { from: "2000-01-01", to: "2100-01-01" } : { from: `${year}-01-01`, to: `${year + 1}-01-01` };
     runQuery<DayRow>("calendar", { ...range, cats: cats.join("|"), dev }).then((r) => {
@@ -87,9 +89,9 @@ export default function CalendarView() {
 
   return (
     <>
-      <PageHead kicker="Calendario" title={scope === "all" ? "Todo el histórico" : `Año ${year}`}
-        sub={filter.length ? `filtro: ${filter.map((f) => (f.startsWith("@") ? GROUPS[f.slice(1) as Group].label : f)).join(", ")}` : "todas las categorías"}>
-        <Seg value={scope} onChange={setScope} options={[{ value: "year", label: "AÑO" }, { value: "all", label: "HISTÓRICO" }]} />
+      <PageHead kicker="Calendario" title={scope === "week" ? "Semana" : scope === "all" ? "Todo el histórico" : `Año ${year}`}
+        sub={scope === "week" ? "actividad por categoría, hora a hora" : filter.length ? `filtro: ${filter.map((f) => (f.startsWith("@") ? GROUPS[f.slice(1) as Group].label : f)).join(", ")}` : "todas las categorías"}>
+        <Seg value={scope} onChange={setScope} options={[{ value: "week", label: "SEMANA" }, { value: "year", label: "AÑO" }, { value: "all", label: "HISTÓRICO" }]} />
         {scope === "year" && (
           <div className="flex border border-base-300 bg-base-200">
             <button className="px-2.5 text-[#abb3bf] hover:text-white disabled:opacity-30" disabled={!!years.length && year <= years[0]} onClick={() => setYear(year - 1)}>‹</button>
@@ -99,8 +101,10 @@ export default function CalendarView() {
             <button className="px-2.5 text-[#abb3bf] hover:text-white disabled:opacity-30" disabled={year >= thisYear} onClick={() => setYear(year + 1)}>›</button>
           </div>
         )}
-        <Seg value={mode} onChange={setMode} options={[{ value: "hours", label: "HORAS" }, { value: "pulse", label: "PRODUCTIVIDAD" }]} />
+        {scope !== "week" && <Seg value={mode} onChange={setMode} options={[{ value: "hours", label: "HORAS" }, { value: "pulse", label: "PRODUCTIVIDAD" }]} />}
       </PageHead>
+
+      {scope === "week" ? <WeekView /> : <>
 
       <Panel title="Filtrar por categoría">
         <CategoryFilter value={filter} onChange={setFilter}
@@ -221,6 +225,7 @@ export default function CalendarView() {
           </Panel>
         </div>
       </div>
+      </>}
     </>
   );
 }
