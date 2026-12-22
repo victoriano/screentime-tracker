@@ -58,13 +58,30 @@ def load_local_env():
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
+KEYCHAIN_SERVICE = "screentime-tracker-llm"
+
+
 def llm_key() -> str:
+    """LLM_API_KEY, else the copy cached in the login Keychain, else 1Password (LLM_OP_REF).
+
+    The key read from 1Password is cached in the Keychain because calling `op` from the hourly launchd
+    job makes macOS ask "would like to access data from other apps" (1Password's group container), and
+    for a plain launcher it does not remember the answer. To pick up a rotated key:
+    security delete-generic-password -s screentime-tracker-llm
+    """
     if os.environ.get("LLM_API_KEY"):
         return os.environ["LLM_API_KEY"]
     ref = os.environ.get("LLM_OP_REF")
-    if ref:
-        return subprocess.run(["op", "read", ref], check=True, capture_output=True, text=True).stdout.strip()
-    sys.exit("Set LLM_API_KEY or LLM_OP_REF (see local.env.example)")
+    if not ref:
+        sys.exit("Set LLM_API_KEY or LLM_OP_REF (see local.env.example)")
+    r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+                       capture_output=True, text=True)
+    if r.returncode == 0 and r.stdout.strip():
+        return r.stdout.strip()
+    key = subprocess.run(["op", "read", ref], check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["security", "add-generic-password", "-U", "-a", os.environ.get("USER", "stt"),
+                    "-s", KEYCHAIN_SERVICE, "-w", key], capture_output=True)
+    return key
 
 
 # ---------------------------------------------------------------- timeline
