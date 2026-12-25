@@ -7,7 +7,8 @@
   s3://screentime/parquet/...          mirror of data/parquet (stale objects removed)
   s3://screentime/raw/rescuetime/...   original API JSON + web archive files (never deleted remotely)
   s3://screentime/entries/, config/     AI time entries and labels, read by the hosted dashboard
-  s3://screentime/snap/                precomputed default views (scripts/snapshots.py)
+  s3://screentime/daily/daily.json     daily totals per device type (also parquet/daily/daily.parquet)
+  s3://screentime/snap/               precomputed default views (scripts/snapshots.py)
 
 Credentials (env vars or ./local.env, git-ignored), either:
   R2_ACCOUNT_ID + R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY   (an R2 API token), or
@@ -88,6 +89,8 @@ def main():
         (DATA / "rescuetime" / "raw", "raw/rescuetime/", False),
         # Read by the hosted dashboard (dashboard/cloud): AI time entries and their labels.
         (DATA / "entries", "entries/", True),
+        # Daily totals as JSON (build_db.py), read by the iPhone app with an API token.
+        (DATA / "daily", "daily/", True),
         (ROOT / "config", "config/", False),
         # Precomputed default views (scripts/snapshots.py); index.json sorts after the hex keys, so it goes up last.
         (DATA / "snap", "snap/", True),

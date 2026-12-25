@@ -4,6 +4,9 @@
 // - Login by email link: only the addresses in ALLOWED_EMAILS get one (sent with the Email Routing
 //   `send_email` binding MAIL, from MAIL_FROM). The session is a signed cookie (secret SESSION_KEY)
 //   with no expiry: it is renewed on use, so it lasts until you change SESSION_KEY.
+// - Read-only API token for apps (the Quantified Self iPhone app): `Authorization: Bearer <token>`
+//   opens only GET/HEAD /data/daily/daily.json. The Worker keeps just the SHA-256 hex of the token
+//   (secret API_TOKEN_SHA256); the token itself lives in 1Password.
 
 import { EmailMessage } from "cloudflare:email";
 
@@ -53,7 +56,17 @@ async function sessionCookie(env, email) {
   return `${COOKIE}=${v}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; Secure; SameSite=Lax`;
 }
 
-const PUBLIC_ICONS = new Set(["/favicon.ico", "/icon.png", "/apple-icon.png", "/logo.png"]);
+// Paths an API token may read (nothing else under /data/).
+const API_PATHS = new Set(["/data/daily/daily.json"]);
+async function apiToken(req, env) {
+  const m = (req.headers.get("authorization") || "").match(/^Bearer\s+(\S+)$/i);
+  if (!m || !env.API_TOKEN_SHA256) return false;
+  const h = await crypto.subtle.digest("SHA-256", enc.encode(m[1]));
+  const hex = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return same(hex, env.API_TOKEN_SHA256.trim().toLowerCase());
+}
+
+const PUBLIC_ICONS =new Set(["/favicon.ico", "/icon.png", "/apple-icon.png", "/logo.png"]);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function page(body, status = 200) {
   return new Response(
@@ -142,7 +155,7 @@ async function data(req, env, url) {
   const versioned = key.match(/^v\/[^/]+\/(.+)$/);
   if (versioned) key = versioned[1];
   // Only what the dashboard needs; raw RescueTime exports stay unreachable from the web.
-  if (!/^(parquet\/|entries\/|snap\/|config\/labels\.json$)/.test(key)) return new Response("Not found", { status: 404 });
+  if (!/^(parquet\/|entries\/|snap\/|daily\/|config\/labels\.json$)/.test(key)) return new Response("Not found", { status: 404 });
 
   const headers = new Headers({ "accept-ranges": "bytes" });
   headers.set("cache-control", versioned ? "private, max-age=31536000, immutable" : "private, no-cache");
@@ -191,6 +204,14 @@ export default {
     }
     // The icons are public, so the login page and the browser tab can show them before sign-in.
     if (PUBLIC_ICONS.has(url.pathname)) return env.ASSETS.fetch(req);
+    if (API_PATHS.has(url.pathname) && req.headers.has("authorization")) {
+      if (!["GET", "HEAD"].includes(req.method)) return new Response("Method not allowed", { status: 405 });
+      if (!(await apiToken(req, env))) return new Response("Unauthorized", { status: 401, headers: { "www-authenticate": "Bearer" } });
+      const res = await data(req, env, url);
+      const out = new Response(res.body, res);
+      out.headers.set("x-robots-tag", "noindex");
+      return out;
+    }
     const s = await session(req, env);
     if (!s) {
       if (url.pathname.startsWith("/data/")) return new Response("Unauthorized", { status: 401 });

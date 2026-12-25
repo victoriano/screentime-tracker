@@ -257,6 +257,28 @@ for name, sql in [("rescuetime_api", "SELECT * FROM rt_api ORDER BY ts"),
                  [(t, f"SELECT * FROM {t}") for t in ("local_spans", "local_browser_events", "local_system_events")]
                  if TRACKER.exists() else []):
     con.execute(f"COPY ({sql}) TO '{PQ_TMP / (name + '.parquet')}' ({opts})")
+# Daily totals per device type (read by the Quantified Self iPhone app through the Worker with an API token).
+# Only totals: no apps, titles, URLs or device names. ts is already local time (Europe/Madrid).
+con.execute("""
+CREATE TABLE daily AS
+SELECT CAST(ts AS DATE) AS date, CASE WHEN source = 'mobile' THEN 'mobile' ELSE 'computer' END AS device,
+       CAST(sum(seconds) AS BIGINT) AS total_s,
+       CAST(coalesce(sum(seconds) FILTER (WHERE productivity > 0), 0) AS BIGINT) AS productive_s,
+       CAST(coalesce(sum(seconds) FILTER (WHERE coalesce(productivity, 0) = 0), 0) AS BIGINT) AS neutral_s,
+       CAST(coalesce(sum(seconds) FILTER (WHERE productivity < 0), 0) AS BIGINT) AS distracting_s
+FROM activity GROUP BY ALL HAVING sum(seconds) > 0 ORDER BY date, device
+""")
+(PQ_TMP / "daily").mkdir()
+con.execute(f"COPY daily TO '{PQ_TMP / 'daily' / 'daily.parquet'}' ({opts})")
+from datetime import datetime, timezone
+DAILY = DATA / "daily"
+DAILY.mkdir(exist_ok=True)
+cols = ["date", "device", "total_s", "productive_s", "neutral_s", "distracting_s"]
+days = [dict(zip(cols, (r[0].isoformat(), *r[1:]))) for r in con.execute(f"SELECT {', '.join(cols)} FROM daily").fetchall()]
+(DAILY / "daily.json.tmp").write_text(json.dumps(
+    {"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"), "timezone": "Europe/Madrid", "days": days},
+    separators=(",", ":")))
+os.replace(DAILY / "daily.json.tmp", DAILY / "daily.json")
 old = DATA / "parquet.old"
 shutil.rmtree(old, ignore_errors=True)
 if PQ.exists():

@@ -10,6 +10,8 @@
 #                                               Email Routing destination address in your account
 #   STT_CLOUD_MAIL_FROM                         sender for login links, on a domain with Email Routing on
 #   STT_CLOUD_SESSION_KEY_OP_REF                cookie signing key (change it to log out every device)
+#   STT_CLOUD_API_TOKEN_OP_REF                  optional read-only API token for /data/daily/daily.json
+#                                               (only its SHA-256 goes to the Worker, as API_TOKEN_SHA256)
 set -euo pipefail
 ROOT=${0:A:h:h}
 cd "$ROOT"
@@ -44,6 +46,9 @@ print -r -- "{
 WR=(pnpm dlx wrangler@4)
 $WR deploy -c cloud/wrangler.generated.jsonc
 op read "$STT_CLOUD_SESSION_KEY_OP_REF" | $WR secret put SESSION_KEY -c cloud/wrangler.generated.jsonc
+if [[ -n ${STT_CLOUD_API_TOKEN_OP_REF:-} ]]; then
+  op read "$STT_CLOUD_API_TOKEN_OP_REF" | tr -d '\n' | shasum -a 256 | cut -d' ' -f1 | $WR secret put API_TOKEN_SHA256 -c cloud/wrangler.generated.jsonc
+fi
 echo "Published: https://${STT_CLOUD_DOMAIN:-$NAME.<your-subdomain>.workers.dev}"
 
 # The static cloud build rewrites Turbopack's server chunks in .next; rebuild the local server so it keeps working.
