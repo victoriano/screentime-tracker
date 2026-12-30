@@ -206,16 +206,16 @@ con.execute("""INSERT INTO activity_map (key, activity, kind, subcategory, categ
                FROM ovr o ANTI JOIN activity_map a ON a.key = o.key""")
 con.execute("""
 CREATE TABLE activity AS
--- Switch to local data the day after RescueTime stops logging (both overlap while RescueTime still runs).
-WITH cutoff AS (SELECT greatest(
-         (SELECT coalesce(min(date_trunc('day', ts)), TIMESTAMP '2999-01-01') FROM local_activity),
-         (SELECT date_trunc('day', max(ts)) + INTERVAL 1 DAY FROM rt_api)) AS d),
+-- Per day, like the Day view's "auto" source: the local tracker wins on days where it has at least 30 min
+-- (RescueTime may keep trickling a few minutes after the switch); otherwise RescueTime is used.
+WITH local_days AS (SELECT CAST(ts AS DATE) AS d FROM local_activity GROUP BY 1 HAVING sum(seconds) >= 1800),
 rt AS (
   SELECT a.ts, a.seconds, a.activity, a.document, coalesce(o.subcategory, a.subcategory) AS subcategory,
          coalesce(o.category, m.category, a.subcategory) AS category, coalesce(o.productivity, a.productivity) AS productivity,
          a.source, 'rescuetime' AS origin
   FROM rt_api a LEFT JOIN ovr o ON o.key = lower(a.activity)
-  LEFT JOIN subcat_map m ON m.subcategory = a.subcategory, cutoff WHERE a.ts < cutoff.d),
+  LEFT JOIN subcat_map m ON m.subcategory = a.subcategory
+  WHERE CAST(a.ts AS DATE) NOT IN (SELECT d FROM local_days)),
 loc AS (
   SELECT l.ts, l.seconds, l.activity, l.document,
          coalesce(o.subcategory, am.subcategory, 'Uncategorized') AS subcategory,
@@ -224,7 +224,8 @@ loc AS (
   FROM local_activity l
   LEFT JOIN ovr o ON o.key = lower(l.activity)
   LEFT JOIN activity_map am ON am.key = lower(l.activity)
-  LEFT JOIN subcat_map m ON m.subcategory = coalesce(o.subcategory, am.subcategory), cutoff WHERE l.ts >= cutoff.d),
+  LEFT JOIN subcat_map m ON m.subcategory = coalesce(o.subcategory, am.subcategory)
+  WHERE CAST(l.ts AS DATE) IN (SELECT d FROM local_days)),
 ph AS (
   -- Websites visited in Safari use the same categories as on the Mac; apps use config/iphone_apps.csv.
   SELECT p.ts, p.seconds, p.activity, p.document,
