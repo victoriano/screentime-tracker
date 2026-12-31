@@ -149,9 +149,15 @@ if (IPHONE / "app_events.parquet").exists():
         "(SELECT NULL::VARCHAR bundle_id, NULL::VARCHAR name, NULL::VARCHAR category, NULL::VARCHAR productivity, NULL::VARCHAR kind WHERE false)"
     visits = f"(SELECT ts AT TIME ZONE 'Europe/Madrid' AS t, nullif(regexp_extract(lower(url), '^https?://(?:www\\.|m\\.)?([^/:?#]+)', 1), '') AS domain FROM '{IPHONE / 'safari_visits.parquet'}')" \
         if (IPHONE / "safari_visits.parquet").exists() else "(SELECT NULL::TIMESTAMP t, NULL::VARCHAR domain WHERE false)"
+    # iCloud also syncs the events of other Macs and the Watch. Only an iPhone has a SpringBoard, so keep just those devices.
+    con.execute(f"""
+    CREATE TEMP TABLE iphone_events AS
+    SELECT ts AT TIME ZONE 'Europe/Madrid' AS t, bundle_id AS b, starting AS s, reason FROM '{IPHONE / 'app_events.parquet'}'
+    WHERE device IN (SELECT device FROM '{IPHONE / 'app_events.parquet'}' WHERE bundle_id LIKE 'com.apple.springboard.%')
+    """)
     con.execute(f"""
     CREATE TABLE iphone_sessions AS
-    WITH ev AS (SELECT DISTINCT ts AT TIME ZONE 'Europe/Madrid' AS t, bundle_id AS b, starting AS s FROM '{IPHONE / 'app_events.parquet'}'),
+    WITH ev AS (SELECT DISTINCT t, b, s FROM iphone_events),
     k AS (SELECT DISTINCT ev.b, CASE WHEN ev.b = 'com.apple.SleepLockScreen' THEN 'lock'
                       WHEN a.kind IS NOT NULL THEN a.kind
                       WHEN ev.b LIKE '%watchkitapp%' OR ev.b LIKE 'com.apple.carousel%' THEN 'watch'
@@ -170,6 +176,16 @@ if (IPHONE / "app_events.parquet").exists():
            coalesce(o.pb IS DISTINCT FROM o.b OR epoch(o.st) - epoch(o.pe) > 15, j.kind = 'app') AS opened
     FROM j LEFT JOIN o USING (st, b) ORDER BY j.st
     """)
+    # Unlocks (estimate; Apple does not sync the real count): an app comes to the front after the screen went off
+    # (lock button, auto-lock or lock screen seen) or, as those events can be missing, after 2 minutes without any app.
+    con.execute("""
+    CREATE TABLE iphone_unlocks AS
+    WITH s AS (SELECT st, lag(en) OVER (ORDER BY st) AS pe FROM iphone_sessions WHERE kind = 'app'),
+    off AS (SELECT DISTINCT t FROM iphone_events WHERE b = 'com.apple.SleepLockScreen'
+            OR (NOT s AND regexp_matches(reason, 'backlight\\.transitionReason\\.(lockButton|idleTimer)')))
+    SELECT s.st FROM s ASOF LEFT JOIN off ON off.t <= s.st
+    WHERE s.pe IS NULL OR off.t >= s.pe - INTERVAL 1 SECOND OR s.st - s.pe > INTERVAL 2 MINUTE
+    """)
     con.execute(f"""
     CREATE TABLE iphone_activity AS
     WITH b AS (SELECT s.*, unnest(generate_series(time_bucket(INTERVAL 5 MINUTE, st), en, INTERVAL 5 MINUTE)) AS bucket
@@ -185,6 +201,7 @@ if (IPHONE / "app_events.parquet").exists():
     """)
 else:
     con.execute("CREATE TABLE iphone_sessions(st TIMESTAMP, en TIMESTAMP, seconds DOUBLE, bundle_id VARCHAR, app VARCHAR, category VARCHAR, productivity INTEGER, kind VARCHAR, opened BOOLEAN)")
+    con.execute("CREATE TABLE iphone_unlocks(st TIMESTAMP)")
     con.execute("CREATE TABLE iphone_activity(ts TIMESTAMP, seconds INTEGER, activity VARCHAR, document VARCHAR, app_category VARCHAR, app_productivity INTEGER, is_web BOOLEAN)")
 
 # 6) Unified table. RescueTime is the source of truth up to the first day of local data.
@@ -273,7 +290,7 @@ FROM activity GROUP BY ALL HAVING sum(seconds) > 0 ORDER BY date, device
 # local tracker data (union of real intervals); on RescueTime days, per 5-minute bucket min(300 s, Mac + phone).
 # Productive / neutral / distracting are the device sums scaled down by the same factor.
 con.execute("""
-CREATE TABLE screen_union AS
+CREATE TABLE screen_union_5m AS
 WITH local_days AS (SELECT DISTINCT CAST(ts AS DATE) AS d FROM activity WHERE origin = 'local'),
 iv AS (
   SELECT to_timestamp(start_ts) AT TIME ZONE 'Europe/Madrid' AS st, to_timestamp(end_ts) AT TIME ZONE 'Europe/Madrid' AS en
@@ -287,9 +304,10 @@ isl AS (SELECT *, max(en) OVER (PARTITION BY bucket ORDER BY st, en ROWS BETWEEN
 grp AS (SELECT *, sum(CASE WHEN prev_en IS NULL OR st > prev_en THEN 1 ELSE 0 END) OVER (PARTITION BY bucket ORDER BY st, en) AS g FROM isl),
 exact AS (SELECT bucket, sum(s) AS secs FROM (SELECT bucket, g, epoch(max(en)) - epoch(min(st)) AS s FROM grp GROUP BY bucket, g) GROUP BY bucket),
 approx AS (SELECT ts AS bucket, least(300, sum(seconds)) AS secs FROM activity GROUP BY ts)
-SELECT CAST(a.bucket AS DATE) AS date,
-       CAST(round(sum(CASE WHEN CAST(a.bucket AS DATE) IN (SELECT d FROM local_days) THEN least(coalesce(e.secs, 0), a.secs) ELSE a.secs END)) AS BIGINT) AS union_s
-FROM approx a LEFT JOIN exact e USING (bucket) GROUP BY 1
+SELECT a.bucket, CASE WHEN CAST(a.bucket AS DATE) IN (SELECT d FROM local_days) THEN least(coalesce(e.secs, 0), a.secs) ELSE a.secs END AS secs
+FROM approx a LEFT JOIN exact e USING (bucket);
+CREATE TABLE screen_union AS
+SELECT CAST(bucket AS DATE) AS date, CAST(round(sum(secs)) AS BIGINT) AS union_s FROM screen_union_5m GROUP BY 1
 """)
 con.execute("""
 INSERT INTO daily
@@ -298,7 +316,23 @@ SELECT d.date, 'any', u.union_s,
        CAST(round(sum(neutral_s) * u.union_s / sum(total_s)) AS BIGINT),
        CAST(round(sum(distracting_s) * u.union_s / sum(total_s)) AS BIGINT)
 FROM daily d JOIN screen_union u USING (date) GROUP BY d.date, u.union_s HAVING u.union_s > 0;
-CREATE TABLE daily_sorted AS SELECT * FROM daily ORDER BY date, device;
+-- switches: changes of app (or website, on the Mac) between consecutive uses of at least 5 s, as in the menu bar app.
+-- switch_base_s: the active seconds they are counted over, so "a switch every" = switch_base_s / switches.
+-- NULL when unknown (RescueTime days). unlocks: iPhone only, estimated (see iphone_unlocks).
+CREATE TABLE daily_switches AS
+WITH u AS (
+  SELECT 'computer' AS device, to_timestamp(start_ts) AT TIME ZONE 'Europe/Madrid' AS st, duration AS secs, lower(coalesce(domain, app_name)) AS k
+  FROM local_spans WHERE is_idle = 0 AND duration >= 5
+  UNION ALL
+  SELECT 'mobile', st, seconds, bundle_id FROM iphone_sessions WHERE kind = 'app' AND seconds >= 5 AND bundle_id <> 'wtf.riedel.one-sec'),
+l AS (SELECT *, CAST(st AS DATE) AS date, lag(k) OVER (PARTITION BY device, CAST(st AS DATE) ORDER BY st) AS pk FROM u)
+SELECT date, device, count(*) FILTER (WHERE k <> pk) AS switches, CAST(round(sum(secs)) AS BIGINT) AS switch_base_s FROM l
+WHERE device = 'mobile' OR date IN (SELECT DISTINCT CAST(ts AS DATE) FROM activity WHERE origin = 'local')
+GROUP BY ALL;
+CREATE TABLE daily_sorted AS
+SELECT d.*, w.switches, w.switch_base_s, u.unlocks FROM daily d LEFT JOIN daily_switches w USING (date, device)
+LEFT JOIN (SELECT CAST(st AS DATE) AS date, 'mobile' AS device, count(*) AS unlocks FROM iphone_unlocks GROUP BY 1) u USING (date, device)
+ORDER BY date, device;
 DROP TABLE daily; ALTER TABLE daily_sorted RENAME TO daily;
 """)
 (PQ_TMP / "daily").mkdir()
@@ -306,10 +340,21 @@ con.execute(f"COPY daily TO '{PQ_TMP / 'daily' / 'daily.parquet'}' ({opts})")
 from datetime import datetime, timezone
 DAILY = DATA / "daily"
 DAILY.mkdir(exist_ok=True)
-cols = ["date", "device", "total_s", "productive_s", "neutral_s", "distracting_s"]
-days = [dict(zip(cols, (r[0].isoformat(), *r[1:]))) for r in con.execute(f"SELECT {', '.join(cols)} FROM daily").fetchall()]
+cols = ["date", "device", "total_s", "productive_s", "neutral_s", "distracting_s", "switches", "switch_base_s", "unlocks"]
+days = [{k: v for k, v in zip(cols, (r[0].isoformat(), *r[1:])) if v is not None} for r in con.execute(f"SELECT {', '.join(cols)} FROM daily").fetchall()]
+# When the screens were used, last 400 days (for "screen time before falling asleep"; still no apps or titles).
+# {date: {device: 288 characters}}, one per 5-minute slot of the local day; index in SLOTS x 5 = seconds used (0-300).
+SLOTS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+intraday: dict = {}
+for d, dev, slot, secs in con.execute("""
+    WITH b AS (SELECT ts, CASE WHEN source = 'mobile' THEN 'mobile' ELSE 'computer' END AS device, least(300, sum(seconds)) AS secs
+               FROM activity GROUP BY ALL UNION ALL SELECT bucket, 'any', secs FROM screen_union_5m)
+    SELECT CAST(ts AS DATE), device, (hour(ts) * 60 + minute(ts)) // 5, least(300, sum(secs)) FROM b
+    WHERE CAST(ts AS DATE) >= (SELECT max(CAST(ts AS DATE)) FROM activity) - 400 GROUP BY ALL ORDER BY 1, 2""").fetchall():
+    intraday.setdefault(d.isoformat(), {}).setdefault(dev, ["0"] * 288)[slot] = SLOTS[round(float(secs) / 5)]
+intraday = {d: {k: "".join(v) for k, v in m.items()} for d, m in intraday.items()}
 (DAILY / "daily.json.tmp").write_text(json.dumps(
-    {"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"), "timezone": "Europe/Madrid", "days": days},
+    {"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"), "timezone": "Europe/Madrid", "days": days, "intraday": intraday},
     separators=(",", ":")))
 os.replace(DAILY / "daily.json.tmp", DAILY / "daily.json")
 old = DATA / "parquet.old"
