@@ -6,6 +6,8 @@
 // Writes merged spans to SQLite at ~/Library/Application Support/screentime-tracker/tracker.db
 import AppKit
 import ApplicationServices
+import CoreAudio
+import CoreMediaIO
 import CryptoKit
 import Foundation
 import IOKit
@@ -13,7 +15,8 @@ import Network
 import SQLite3
 
 let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-let IDLE_AFTER: Double = 180          // seconds without input => idle (unless audio playing in active tab)
+let IDLE_AFTER: Double = 180          // seconds without input => idle (unless audio in the active tab or a call)
+let CALL_MAX_IDLE: Double = 7200      // mic/camera in use keeps you "present" for at most 2 h without input
 let MAX_SPAN: Double = 300            // split long spans every 5 min, like RescueTime's buckets
 let PORT: UInt16 = 47621
 
@@ -42,6 +45,7 @@ final class DB {
         CREATE INDEX IF NOT EXISTS cs_ts ON context_snapshots(ts);
         """)
         if !columns("spans").contains("device_id") { exec("ALTER TABLE spans ADD COLUMN device_id TEXT;") }
+        if !columns("spans").contains("in_call") { exec("ALTER TABLE spans ADD COLUMN in_call INTEGER;") }
     }
     func columns(_ table: String) -> Set<String> {
         var st: OpaquePointer?, out = Set<String>()
@@ -57,6 +61,22 @@ final class DB {
     func insert(_ sql: String, _ values: [Any?]) {
         var st: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { log("prepare failed \(sql)"); return }
+        bind(st, values)
+        if sqlite3_step(st) != SQLITE_DONE { log("insert failed: \(String(cString: sqlite3_errmsg(db)))") }
+        sqlite3_finalize(st)
+    }
+    /// Rows of (id, start_ts, end_ts) for a SELECT returning exactly those three columns.
+    func spans(_ sql: String, _ values: [Any?]) -> [(Int64, Double, Double)] {
+        var st: OpaquePointer?, out: [(Int64, Double, Double)] = []
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { log("prepare failed \(sql)"); return out }
+        bind(st, values)
+        while sqlite3_step(st) == SQLITE_ROW {
+            out.append((sqlite3_column_int64(st, 0), sqlite3_column_double(st, 1), sqlite3_column_double(st, 2)))
+        }
+        sqlite3_finalize(st)
+        return out
+    }
+    func bind(_ st: OpaquePointer?, _ values: [Any?]) {
         for (i, v) in values.enumerated() {
             let idx = Int32(i + 1)
             switch v {
@@ -67,8 +87,6 @@ final class DB {
             default: sqlite3_bind_null(st, idx)
             }
         }
-        if sqlite3_step(st) != SQLITE_DONE { log("insert failed: \(String(cString: sqlite3_errmsg(db)))") }
-        sqlite3_finalize(st)
     }
 }
 
@@ -85,6 +103,7 @@ struct BrowserTab: Equatable {
 struct Activity: Equatable {
     var app: String?, bundle: String?, title: String?
     var url: String?, domain: String?, tabTitle: String?, profile: String?, audible: Bool
+    var call = false                  // microphone or camera in use by some app (a call / meeting)
     var idle: Bool
 }
 
@@ -139,6 +158,57 @@ func domainOf(_ url: String?) -> String? {
 func idleSeconds() -> Double {
     let anyEvent = CGEventType(rawValue: ~0)!
     return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyEvent)
+}
+
+// MARK: - Calls: is any microphone or camera running? Only the on/off state is read: no audio, no video,
+// so no permission is needed. Cached for a few seconds (device lists are cheap but not free).
+
+var callCache: (ts: Double, value: Bool) = (0, false)
+
+func audioInputRunning() -> Bool {
+    let sys = AudioObjectID(kAudioObjectSystemObject)
+    var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                       mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(sys, &a, 0, nil, &size) == noErr, size > 0 else { return false }
+    var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(sys, &a, 0, nil, &size, &ids) == noErr else { return false }
+    for d in ids {
+        var streams = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var ssize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(d, &streams, 0, nil, &ssize) == noErr, ssize > 0 else { continue }
+        var run = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var v: UInt32 = 0, vs = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectGetPropertyData(d, &run, 0, nil, &vs, &v) == noErr, v != 0 { return true }
+    }
+    return false
+}
+
+func cameraRunning() -> Bool {
+    let sys = CMIOObjectID(kCMIOObjectSystemObject)
+    var a = CMIOObjectPropertyAddress(mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
+                                      mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+                                      mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
+    var size: UInt32 = 0, used: UInt32 = 0
+    guard CMIOObjectGetPropertyDataSize(sys, &a, 0, nil, &size) == noErr, size > 0 else { return false }
+    var ids = [CMIOObjectID](repeating: 0, count: Int(size) / MemoryLayout<CMIOObjectID>.size)
+    guard CMIOObjectGetPropertyData(sys, &a, 0, nil, size, &used, &ids) == noErr else { return false }
+    for d in ids {
+        var run = CMIOObjectPropertyAddress(mSelector: CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere),
+                                            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeWildcard),
+                                            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementWildcard))
+        var v: UInt32 = 0, u: UInt32 = 0
+        if CMIOObjectGetPropertyData(d, &run, 0, nil, UInt32(MemoryLayout<UInt32>.size), &u, &v) == noErr, v != 0 { return true }
+    }
+    return false
+}
+
+func inCall(now: Double) -> Bool {
+    if now - callCache.ts < 5 { return callCache.value }
+    callCache = (now, audioInputRunning() || cameraRunning())
+    return callCache.value
 }
 
 func focusedWindowTitle(pid: pid_t) -> String? {
@@ -237,7 +307,9 @@ func sample(now: Double) -> Activity? {
         }
         lock.unlock()
     }
-    a.idle = idleSeconds() > IDLE_AFTER && !a.audible
+    let idle = idleSeconds()
+    a.call = idle < CALL_MAX_IDLE && inCall(now: now)
+    a.idle = idle > IDLE_AFTER && !a.audible && !a.call
     maybeSnapshot(a, pid: front.processIdentifier, now: now)
     return a
 }
@@ -246,9 +318,29 @@ func flush(until end: Double) {
     guard let c = current, end - currentStart >= 1 else { return }
     store.insert("""
       INSERT INTO spans(start_ts,end_ts,duration,device,device_id,app_name,bundle_id,window_title,url,domain,tab_title,
-                        browser_profile,audible,is_idle,displays) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        browser_profile,audible,in_call,is_idle,displays) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       """, [currentStart, end, end - currentStart, device, deviceId, c.app, c.bundle, c.title, c.url, c.domain, c.tabTitle,
-            c.profile, c.audible, c.idle, NSScreen.screens.count])
+            c.profile, c.audible, c.call, c.idle, NSScreen.screens.count])
+}
+
+/// Idle is only detected IDLE_AFTER seconds after the last input, so those seconds were saved as active.
+/// When going idle, mark everything since the last input as idle too (splitting the span that straddles it).
+/// Spans with audio or a call are left alone: there you were watching or listening without touching anything.
+func markIdleSince(_ t: Double, until end: Double) {
+    let keep = "device_id = ? AND is_idle = 0 AND coalesce(audible, 0) = 0 AND coalesce(in_call, 0) = 0"
+    store.exec("BEGIN")
+    for (id, _, _) in store.spans("SELECT id, start_ts, end_ts FROM spans WHERE \(keep) AND start_ts < ? AND end_ts > ?",
+                                  [deviceId, t, t]) {
+        store.insert("""
+          INSERT INTO spans(start_ts,end_ts,duration,device,device_id,app_name,bundle_id,window_title,url,domain,tab_title,
+                            browser_profile,audible,in_call,is_idle,displays,source)
+          SELECT ?, end_ts, end_ts - ?, device,device_id,app_name,bundle_id,window_title,url,domain,tab_title,
+                 browser_profile,audible,in_call,1,displays,source FROM spans WHERE id = ?
+          """, [t, t, id])
+        store.insert("UPDATE spans SET end_ts = ?, duration = ? - start_ts WHERE id = ?", [t, t, id])
+    }
+    store.insert("UPDATE spans SET is_idle = 1 WHERE \(keep) AND start_ts >= ? AND start_ts < ?", [deviceId, t, end])
+    store.exec("COMMIT")
 }
 
 // MARK: - User pause (menu bar): file "paused-until" holds an epoch second, or "0" to pause until resumed.
@@ -280,6 +372,7 @@ func tick() {
     let a = sample(now: now)
     if a != current || now - currentStart >= MAX_SPAN {
         flush(until: now)
+        if let c = current, !c.idle, let n = a, n.idle { markIdleSince(now - idleSeconds(), until: now) }
         current = a; currentStart = now
     }
 }

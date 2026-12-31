@@ -269,6 +269,38 @@ SELECT CAST(ts AS DATE) AS date, CASE WHEN source = 'mobile' THEN 'mobile' ELSE 
        CAST(coalesce(sum(seconds) FILTER (WHERE productivity < 0), 0) AS BIGINT) AS distracting_s
 FROM activity GROUP BY ALL HAVING sum(seconds) > 0 ORDER BY date, device
 """)
+# device 'any': time in front of at least one screen (Mac and iPhone at once count once). Exact on days with
+# local tracker data (union of real intervals); on RescueTime days, per 5-minute bucket min(300 s, Mac + phone).
+# Productive / neutral / distracting are the device sums scaled down by the same factor.
+con.execute("""
+CREATE TABLE screen_union AS
+WITH local_days AS (SELECT DISTINCT CAST(ts AS DATE) AS d FROM activity WHERE origin = 'local'),
+iv AS (
+  SELECT to_timestamp(start_ts) AT TIME ZONE 'Europe/Madrid' AS st, to_timestamp(end_ts) AT TIME ZONE 'Europe/Madrid' AS en
+  FROM (SELECT * FROM local_spans WHERE is_idle = 0)
+  UNION ALL SELECT st, en FROM iphone_sessions WHERE kind = 'app'),
+cl AS (  -- clip intervals to 5-minute buckets
+  SELECT bucket, greatest(st, bucket) AS st, least(en, bucket + INTERVAL 5 MINUTE) AS en
+  FROM (SELECT *, unnest(generate_series(time_bucket(INTERVAL 5 MINUTE, st), en, INTERVAL 5 MINUTE)) AS bucket FROM iv)
+  WHERE bucket < en),
+isl AS (SELECT *, max(en) OVER (PARTITION BY bucket ORDER BY st, en ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_en FROM cl),
+grp AS (SELECT *, sum(CASE WHEN prev_en IS NULL OR st > prev_en THEN 1 ELSE 0 END) OVER (PARTITION BY bucket ORDER BY st, en) AS g FROM isl),
+exact AS (SELECT bucket, sum(s) AS secs FROM (SELECT bucket, g, epoch(max(en)) - epoch(min(st)) AS s FROM grp GROUP BY bucket, g) GROUP BY bucket),
+approx AS (SELECT ts AS bucket, least(300, sum(seconds)) AS secs FROM activity GROUP BY ts)
+SELECT CAST(a.bucket AS DATE) AS date,
+       CAST(round(sum(CASE WHEN CAST(a.bucket AS DATE) IN (SELECT d FROM local_days) THEN least(coalesce(e.secs, 0), a.secs) ELSE a.secs END)) AS BIGINT) AS union_s
+FROM approx a LEFT JOIN exact e USING (bucket) GROUP BY 1
+""")
+con.execute("""
+INSERT INTO daily
+SELECT d.date, 'any', u.union_s,
+       CAST(round(sum(productive_s) * u.union_s / sum(total_s)) AS BIGINT),
+       CAST(round(sum(neutral_s) * u.union_s / sum(total_s)) AS BIGINT),
+       CAST(round(sum(distracting_s) * u.union_s / sum(total_s)) AS BIGINT)
+FROM daily d JOIN screen_union u USING (date) GROUP BY d.date, u.union_s HAVING u.union_s > 0;
+CREATE TABLE daily_sorted AS SELECT * FROM daily ORDER BY date, device;
+DROP TABLE daily; ALTER TABLE daily_sorted RENAME TO daily;
+""")
 (PQ_TMP / "daily").mkdir()
 con.execute(f"COPY daily TO '{PQ_TMP / 'daily' / 'daily.parquet'}' ({opts})")
 from datetime import datetime, timezone
